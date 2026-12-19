@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>European AIP Chart Agent</title>
+<style>
+:root{font-family:Segoe UI,Arial,sans-serif;color:#e8edf5;background:#111827}
+*{box-sizing:border-box}body{margin:0}.wrap{max-width:1100px;margin:auto;padding:24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}
+h1{font-size:23px;margin:0 0 5px}.muted{color:#9caec4;font-size:13px}
+.grid{display:grid;grid-template-columns:1.3fr .7fr;gap:16px}
+.panel{background:#1b2638;border:1px solid #334155;border-radius:12px;padding:16px}
+h2{font-size:16px;margin:0 0 12px}.status{display:flex;gap:8px;flex-wrap:wrap}
+.pill{border-radius:20px;padding:6px 10px;background:#334155;font-size:12px}
+#chatlog{height:390px;overflow:auto;background:#111827;border-radius:8px;padding:12px;margin-bottom:12px}
+.msg{white-space:pre-wrap;line-height:1.45;margin:0 0 14px}.user{color:#93c5fd}.assistant{color:#e5e7eb}
+textarea,input{width:100%;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:8px;padding:11px;font:inherit}
+textarea{height:76px;resize:vertical}button{background:#2563eb;color:white;border:0;border-radius:8px;padding:10px 14px;cursor:pointer;font-weight:600}
+button.secondary{background:#475569}button:disabled{opacity:.5;cursor:wait}.row{display:flex;gap:8px;margin-top:8px}.row>*{flex:1}
+small{color:#9caec4}.list{max-height:240px;overflow:auto;font-size:12px;line-height:1.5}
+.item{padding:8px 0;border-bottom:1px solid #334155;overflow-wrap:anywhere}
+.notice{background:#183149;border:1px solid #315b7d;color:#cce8ff;border-radius:8px;padding:10px;font-size:13px;margin:12px 0}
+@media(max-width:800px){.grid{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}}
+</style></head>
+<body><div class="wrap">
+<header><div><h1>European AIP Chart Agent</h1><div class="muted">Local Windows application · Original official PDFs only</div></div><div class="status"><span class="pill" id="ollama">Checking Ollama…</span><span class="pill" id="browser">Browser closed</span></div></header>
+<div class="notice">Uses EUROCONTROL EAD Basic where available, with configured national sources for Spain and Israel and an AIP:Aero fallback for French airports missing from EAD. The French fallback downloads only chart PDFs linked from the official SIA publisher. Collections cover aerodrome, parking, ground movement, departure, arrival, approach, and published transition charts. Check each chart's AIRAC date.</div>
+<div class="grid">
+<section class="panel"><h2>Agent chat</h2><div id="chatlog"><p class="msg assistant">Use Airport chart collection to scan configured sources. French airports with no EAD chart results automatically fall back to the AIP:Aero index and official French SIA chart PDFs.</p></div>
+<textarea id="prompt" placeholder="Example: I want the latest IAC and SID charts for LIRF."></textarea><div class="row"><button id="send" onclick="sendChat()">Send to local AI</button><button class="secondary" onclick="refresh()">Refresh status</button></div><small>Model loads on demand and is configured to unload after each request.</small></section>
+<aside>
+<section class="panel"><h2>Airport chart collection</h2><small>Searches EAD Basic for supported European ICAO prefixes, or uses a configured national source. Charts and the combined PDF are saved under charts/&lt;ICAO&gt;.</small><div class="row"><button onclick="scanAirport('LIMC')">Scan LIMC · EAD</button><button onclick="scanAirport('LEBL')">Scan LEBL · ENAIRE</button></div><div class="row"><input id="otherIcao" maxlength="4" placeholder="Other European ICAO, e.g. EDDF"><button onclick="scanAirport(document.getElementById('otherIcao').value)">Search airport</button></div><div id="airportResult" class="list" style="margin-top:8px">Ready for LIMC, LEBL, and supported EAD airports.</div></section>
+<section class="panel"><h2>Browser</h2><input id="url" placeholder="https:// official AIP website URL"><div class="row"><button onclick="openBrowser()">Open in dedicated browser</button><button class="secondary" onclick="closeBrowser()">Close</button></div><small>Log in manually in the opened browser if required. Downloads are captured in downloads/inbox.</small></section>
+<section class="panel" style="margin-top:16px"><h2>Recent downloads</h2><div id="downloads" class="list">No downloads recorded.</div></section>
+<section class="panel" style="margin-top:16px"><h2>Configured AIP sources</h2><div id="sources" class="list">No verified source adapters configured.</div></section>
+</aside></div>
+</div>
+<script>
+async function api(url,opts={}){const r=await fetch(url,{headers:{'Content-Type':'application/json'},...opts});const d=await r.json();if(!r.ok)throw Error(d.detail||'Request failed');return d}
+function addMsg(role,text){const p=document.createElement('p');p.className='msg '+role;p.textContent=(role==='user'?'You: ':'Agent: ')+text;document.getElementById('chatlog').appendChild(p);document.getElementById('chatlog').scrollTop=999999}
+async function sendChat(){const el=document.getElementById('prompt'),b=document.getElementById('send'),v=el.value.trim();if(!v)return;addMsg('user',v);el.value='';b.disabled=true;try{const d=await api('/api/chat',{method:'POST',body:JSON.stringify({message:v})});addMsg('assistant',d.answer)}catch(e){addMsg('assistant','Error: '+e.message)}finally{b.disabled=false}}
+async function openBrowser(icao=null){const url=document.getElementById('url').value.trim();try{const d=await api('/api/browser/open',{method:'POST',body:JSON.stringify({url,icao})});addMsg('assistant','Browser opened: '+d.title+' ('+d.url+'). Downloads will be filed under '+(icao||'inbox')+'.');refresh()}catch(e){addMsg('assistant','Browser error: '+e.message)}}
+async function closeBrowser(){try{await api('/api/browser/close',{method:'POST'});refresh()}catch(e){alert(e.message)}}
+async function scanAirport(icao){
+  icao=String(icao||'').trim().toUpperCase();
+  const box=document.getElementById('airportResult');
+  if(!icao){box.textContent='Enter a four-letter ICAO code.';return}
+  box.textContent='Searching the official source for '+icao+'…';
+  try{
+    const d=await api('/api/airport/scan',{method:'POST',body:JSON.stringify({icao})});
+    if(d.status==='auth_required'){box.textContent='Sign in to EUROCONTROL in the dedicated agent browser window, then click Scan again. The agent will search the AIP Library for '+icao+' and filter to the requested chart types.';return}
+    if(d.status==='screen_not_found'){box.textContent=d.message+' Current page: '+(d.title||'unknown')+' · '+(d.url||'');return}
+    const charts=d.charts||[];const counts={};
+    for(const c of charts)counts[c.category]=(counts[c.category]||0)+1;
+    let info=icao+': found '+charts.length+' requested chart entries ('+Object.entries(counts).map(([k,v])=>k+' '+v).join(', ')+').';
+    if(d.publisher_effective_date)info+=' Publisher AIP date: '+d.publisher_effective_date+'.';
+    if(d.authority)info+=' Authority: '+d.authority+'.';
+    if(d.status!=='ok'){
+      const walk=d.page_walk;
+      const pages=walk?` Pages loaded: ${(walk.visited||[]).length}/${walk.planned}.`:'';
+      box.textContent=info+' Scan incomplete. '+(d.message||'EAD did not finish loading all result pages.')+pages+' Scan again before downloading; incomplete results cannot be downloaded.';
+      return;
+    }
+    if(d.downloadable){
+      info+=' '+d.downloadable+' PDF downloads available.';box.textContent=info;
+      const b=document.createElement('button');b.textContent='Download/update '+d.downloadable+' selected charts';b.style.marginTop='8px';b.onclick=()=>downloadAirport(icao);
+      box.appendChild(document.createElement('br'));box.appendChild(b);
+    }else{
+      box.textContent=info+' '+(d.message||'The source returned no downloadable PDF links.')+' Review the visible EAD search results or try again after signing in.';
+    }
+  }catch(e){box.textContent='Search failed: '+e.message}
+}
+async function downloadAirport(icao){const box=document.getElementById('airportResult');box.textContent='Downloading and updating official PDFs for '+icao+'…';try{const d=await api('/api/airport/download',{method:'POST',body:JSON.stringify({icao})});box.textContent=icao+': new '+d.saved.length+', updated '+d.updated.length+', unchanged '+d.skipped.length+', failed '+d.errors.length+'. Blank pages removed from combined PDF: '+d.blank_pages_removed+'. Combined PDF: '+(d.bundle||'not created')+'. Folder: '+d.folder;refresh()}catch(e){box.textContent='Download failed: '+e.message}}
+async function refresh(){try{const s=await api('/api/status');document.getElementById('ollama').textContent=s.ollama.online?'Ollama online · '+s.ollama.selected_model:'Ollama offline';document.getElementById('browser').textContent=s.browser_open?'Browser open':'Browser closed';const ds=await api('/api/downloads');document.getElementById('downloads').innerHTML=ds.length?ds.map(x=>`<div class="item">${esc(x.filename)}<br><small>${esc(x.status)} · ${esc(x.downloaded_at)}</small></div>`).join(''):'No downloads recorded.';const so=await api('/api/sources');document.getElementById('sources').textContent=so.configured_sources+' verified source adapters configured.'}catch(e){document.getElementById('ollama').textContent='Application API unavailable'}}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+document.getElementById('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendChat()}});refresh();setInterval(refresh,10000);
+</script></body></html>
