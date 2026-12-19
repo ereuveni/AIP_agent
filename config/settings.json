@@ -1,0 +1,33 @@
+{
+  "app_host": "127.0.0.1",
+  "app_port": 8765,
+  "ollama_url": "http://127.0.0.1:11434",
+  "ollama_model": "qwen3:14b",
+  "ollama_keep_alive": "0",
+  "ollama_num_ctx": 8192,
+  "browser_headless": false,
+  "download_directory": "downloads/inbox",
+  "chart_directory": "charts",
+  "browser_profile": "browser_profile",
+  "allowed_regions": [
+    "Europe"
+  ],
+  "included_chart_categories": [
+    "AD",
+    "ADC",
+    "GMC",
+    "PARKING",
+    "DOCKING",
+    "SID",
+    "STAR",
+    "IAC",
+    "TRAN",
+    "IFR_TRANSITION"
+  ],
+  "excluded_chart_categories": [
+    "VAC",
+    "ENROUTE",
+    "ATC"
+  ],
+  "require_confirmation_before_download": true
+}
