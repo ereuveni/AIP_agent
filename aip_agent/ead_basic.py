@@ -506,6 +506,14 @@ def search_charts(page, icao, category_prefixes):
     doc_heading_set = _set_document_heading(page, icao)
     if not doc_heading_set:
         return {"status": "screen_not_found", "message": "The EAD Document Heading field was not detected; search was not run to avoid returning another airport's charts.", **inspect(page)}
+    # EAD retains the paginator's active page across searches and airports.
+    # Reset it before submitting every new airport query so page walking starts
+    # from the first result page.
+    try:
+        page.locator("#mainForm\\:searchResults_paginator_bottom a.ui-paginator-first").click(timeout=4000)
+        page.wait_for_timeout(500)
+    except Exception:
+        pass
     if not _click_search(page):
         return {"status": "screen_not_found", "message": "The EAD search controls were found but Search could not be triggered.", **inspect(page)}
     try:
