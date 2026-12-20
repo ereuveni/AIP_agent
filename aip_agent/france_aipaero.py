@@ -14,8 +14,14 @@ SIA_HOST = "sia.aviation-civile.gouv.fr"
 
 def _official_sia_url(url: str) -> bool:
     """Accept HTTPS on the official host or a dot-delimited subdomain only."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower().rstrip(".")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        # Accessing .port also validates malformed port syntax.
+        if parts.port is not None or parts.username is not None or parts.password is not None:
+            return False
+    except ValueError:
+        return False
     return parts.scheme.lower() == "https" and (
         host == SIA_HOST or host.endswith("." + SIA_HOST)
     )
@@ -66,7 +72,7 @@ def _category(stem: str):
 
 def discover(icao: str, source: dict) -> dict:
     icao = icao.upper().strip()
-    base_url = source.get("index_url") or "https://<scrubbed-url-domain>/fr/en/aeroports/"
+    base_url = source.get("index_url") or "https://aip.aero/fr/en/aeroports/"
     response = requests.get(base_url, params={icao: ""}, timeout=45,
                             headers={"User-Agent": "AIP-Chart-Agent/1.0"})
     response.raise_for_status()
