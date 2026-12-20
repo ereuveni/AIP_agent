@@ -45,6 +45,18 @@ def _page_after_click(page, locator):
 
 
 def _open_aip_library(page):
+    # EAD may gate the application behind a terms modal after login. Give the
+    # user time to read and accept it before looking for PAMS/AIP controls.
+    for _ in range(120):
+        try:
+            if page.is_closed():
+                return page
+            body = page.locator("body").inner_text(timeout=1500)
+            if not re.search(r"terms (?:and|&) conditions|terms of use|conditions of use", body, re.I):
+                break
+            page.wait_for_timeout(1000)
+        except Exception:
+            break
     # PAMS Light is the EAD Basic AIP application. It can open in the same tab or a new tab.
     pams = page.get_by_text(re.compile(r"PAMS\s*Light.*AIP", re.I))
     if _visible(pams):
@@ -202,6 +214,25 @@ def inspect(page):
     except Exception:
         pass
     return {"url": page.url, "title": page.title(), "text": text[:5000], "links": links, "fields": fields}
+
+
+def login_status(page):
+    """Check whether an EAD page is still showing login or is authenticated."""
+    if not page:
+        return "unknown"
+    try:
+        if page.is_closed():
+            return "unknown"
+        if _visible(page.locator("input[type=password]")):
+            return "signed_out"
+        url = page.url.lower()
+        title = (page.title() or "").lower()
+        text = page.locator("body").inner_text(timeout=2000).lower()
+        if "eadbasic" in url or "pams" in url or "aip library" in title or "aip library" in text:
+            return "signed_in"
+        return "unknown"
+    except Exception:
+        return "unknown"
 
 
 def _classify(text):
