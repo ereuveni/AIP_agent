@@ -9,6 +9,18 @@ from urllib.parse import urljoin, urlsplit, unquote
 import requests
 
 
+SIA_HOST = "sia.aviation-civile.gouv.fr"
+
+
+def _official_sia_url(url: str) -> bool:
+    """Accept HTTPS on the official host or a dot-delimited subdomain only."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    return parts.scheme.lower() == "https" and (
+        host == SIA_HOST or host.endswith("." + SIA_HOST)
+    )
+
+
 class _ChartLinks(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -54,7 +66,7 @@ def _category(stem: str):
 
 def discover(icao: str, source: dict) -> dict:
     icao = icao.upper().strip()
-    base_url = source.get("index_url") or "https://aip.aero/fr/en/aeroports/"
+    base_url = source.get("index_url") or "https://<scrubbed-url-domain>/fr/en/aeroports/"
     response = requests.get(base_url, params={icao: ""}, timeout=45,
                             headers={"User-Agent": "AIP-Chart-Agent/1.0"})
     response.raise_for_status()
@@ -64,7 +76,7 @@ def discover(icao: str, source: dict) -> dict:
     parser.feed(response.text)
     official_page = next((urljoin(response.url, item.get("href", "")) for item in parser.links
                           if item.get("href")
-                          and (urlsplit(urljoin(response.url, item["href"])).hostname or "").lower().endswith("sia.aviation-civile.gouv.fr")
+                          and _official_sia_url(urljoin(response.url, item["href"]))
                           and re.search(rf"(?:FR|EN)-AD-2\.{re.escape(icao)}-", urlsplit(urljoin(response.url, item["href"])).path, re.I)), None)
     if not official_page:
         raise ValueError(f"AIP:Aero did not link to the official SIA AD page for {icao}.")
@@ -72,6 +84,8 @@ def discover(icao: str, source: dict) -> dict:
     airport_response = requests.get(official_page, timeout=45,
                                     headers={"User-Agent": "AIP-Chart-Agent/1.0"})
     airport_response.raise_for_status()
+    if not _official_sia_url(airport_response.url):
+        raise ValueError("The official SIA AD page redirected to an unapproved host.")
     airport_response.encoding = airport_response.apparent_encoding or "utf-8"
     chart_parser = _ChartLinks()
     chart_parser.feed(airport_response.text)
@@ -86,7 +100,7 @@ def discover(icao: str, source: dict) -> dict:
             continue
         # AIP:Aero is a discovery index. Retrieve chart files only from the
         # French official AIS publisher, not third-party VFR or cached copies.
-        if not (parts.hostname or "").lower().endswith("sia.aviation-civile.gouv.fr"):
+        if not _official_sia_url(url):
             continue
         stem = PurePosixPath(filename).stem
         if not re.match(rf"^AD_2_{re.escape(icao)}_", stem, re.I):
