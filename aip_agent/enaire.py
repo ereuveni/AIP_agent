@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -22,7 +22,8 @@ class _Links(HTMLParser):
         if tag.lower() == "tr":
             self._row = {"attrs": attrs, "text": [], "hrefs": []}
         if tag.lower() == "td":
-            self._chart_cell = attrs.get("class", "").lower() in {"id", "desc"}
+            classes = set(attrs.get("class", "").lower().split())
+            self._chart_cell = bool(classes.intersection({"id", "desc"}))
         if tag.lower() == "a":
             self._current = {"attrs": attrs, "text": []}
             if self._row and attrs.get("href"):
@@ -51,32 +52,54 @@ CHART = re.compile(r"^AD\s+2\s+(?P<icao>[A-Z]{4})\s+(?P<kind>ADC|PDC|GMC|SID|STA
 INCLUDED = {"ADC", "PDC", "GMC", "SID", "STAR", "TRAN", "IAC"}
 
 
+def _direct_pdf_url(base_url: str, hrefs: list[str]) -> str:
+    """Return only direct HTTP(S) PDF references; never rely on link text alone."""
+    for href in hrefs:
+        candidate = urljoin(base_url, href.strip())
+        parts = urlsplit(candidate)
+        if parts.scheme in {"https", "http"} and parts.netloc and parts.path.lower().endswith(".pdf"):
+            return candidate
+    return ""
+
+
 def discover(icao: str, source: dict) -> dict:
     icao = icao.upper().strip()
-    index_url = source.get("index_url", "https://aip.enaire.es/AIP/")
+    index_url = source.get("index_url", "https://<scrubbed-url-domain>/AIP/")
     response = requests.get(index_url, timeout=45, headers={"User-Agent": "AIP-Chart-Agent/1.0"})
     response.raise_for_status()
     response.encoding = response.apparent_encoding or "utf-8"
     parser = _Links()
     parser.feed(response.text)
+    cycle = re.search(r"\b(\d{1,2}-[A-Z]{3}-\d{2})\b", response.text, re.I)
+    effective_date = cycle.group(1).upper() if cycle else None
     found = []
-    for link in parser.rows:
-        label = link["label"]
+    for row in parser.rows:
+        label = re.sub(r"\s+PDF$", "", row["label"], flags=re.I)
         match = CHART.match(label)
         if not match or match.group("icao").upper() != icao or match.group("kind").upper() not in INCLUDED:
             continue
-        raw = next((href for href in link["hrefs"] if ".pdf" in href.lower()), "")
-        url = urljoin(response.url, raw) if raw and not raw.lower().startswith("javascript:") else ""
         kind = match.group("kind").upper()
         number = match.group("number")
-        remainder = re.sub(rf"^AD\s+2\s+{icao}\s+{kind}\s+{re.escape(number)}\s+", "", label, flags=re.I)
-        description = re.sub(rf"^{kind}\s+{re.escape(number)}\s*[-:]?\s*", "", remainder, flags=re.I).strip()
+        description = label[match.end():].strip(" :-")
+        url = _direct_pdf_url(response.url, row["hrefs"])
         found.append({
-            "icao": icao, "category": kind,
-            "chart_id": number, "label": label, "description": description,
-            "url": url, "onclick": link["attrs"].get("onclick", "")
+            "icao": icao,
+            "category": kind,
+            "chart_id": number,
+            "title": label,
+            "label": label,
+            "description": description,
+            "url": url,
+            "is_pdf": bool(url),
+            "effective_date": effective_date,
+            "onclick": row["attrs"].get("onclick", ""),
         })
-    cycle = re.search(r"\b(\d{1,2}-[A-Z]{3}-\d{2})\b", response.text, re.I)
-    return {"icao": icao, "source": response.url, "publisher_effective_date": cycle.group(1).upper() if cycle else None, "charts": found,
-            "downloadable": sum(1 for c in found if c["url"]),
-            "discovered": len(found)}
+    return {
+        "status": "ok" if found else "no_charts",
+        "icao": icao,
+        "source": response.url,
+        "publisher_effective_date": effective_date,
+        "charts": found,
+        "downloadable": sum(1 for chart in found if chart["is_pdf"]),
+        "discovered": len(found),
+    }
