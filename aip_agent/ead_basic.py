@@ -502,10 +502,18 @@ def search_charts(page, icao, category_prefixes):
     language = _choose(page, lambda label: label.strip().upper() == "ENGLISH" or bool(re.match(r"^EN(?:\b|\s*[-(])", label.strip(), re.I)))
     aip_type = _choose(page, lambda label: label.strip().lower() == "charts")
     part = _choose(page, lambda label: bool(re.match(r"^AD(?:\b|\s*[-(])", label.strip(), re.I)), reverse=True)
+    # Authority changes may trigger an asynchronous form refresh. Let it
+    # settle before writing the per-airport document heading, or the response
+    # can restore the previous airport's value over our edit.
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:
+        pass
+    try:
+        page.wait_for_timeout(500)
+    except Exception:
+        pass
     _click_advanced(page)
-    doc_heading_set = _set_document_heading(page, icao)
-    if not doc_heading_set:
-        return {"status": "screen_not_found", "message": "The EAD Document Heading field was not detected; search was not run to avoid returning another airport's charts.", **inspect(page)}
     # EAD retains the paginator's active page across searches and airports.
     # Reset it before submitting every new airport query so page walking starts
     # from the first result page.
@@ -514,6 +522,16 @@ def search_charts(page, icao, category_prefixes):
         page.wait_for_timeout(500)
     except Exception:
         pass
+    doc_heading_set = _set_document_heading(page, icao)
+    if not doc_heading_set:
+        return {"status": "screen_not_found", "message": "The EAD Document Heading field was not detected; search was not run to avoid returning another airport's charts.", **inspect(page)}
+    try:
+        page.wait_for_timeout(300)
+        field_value = page.locator('input[name="mainForm:documentHeader"]').first.input_value().strip().upper()
+    except Exception:
+        field_value = ""
+    if field_value and field_value != icao:
+        return {"status": "screen_not_found", "message": f"EAD did not retain the requested Document Heading {icao}; search was not run to prevent stale-airport results.", **inspect(page)}
     if not _click_search(page):
         return {"status": "screen_not_found", "message": "The EAD search controls were found but Search could not be triggered.", **inspect(page)}
     try:
