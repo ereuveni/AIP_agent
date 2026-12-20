@@ -275,7 +275,7 @@ def _collect_results(page, icao):
 def _result_page_signature(page):
     """Identify a result page by its actual PDF chart links, not surrounding page text."""
     try:
-        links = page.locator("a[href*='/aip/redirect']").evaluate_all("""els => els
+        links = page.locator("a[href*='/aip/redirect']").evaluate_all(r"""els => els
             .filter(a => /\.pdf\s*$/i.test((a.innerText || a.textContent || '').trim()))
             .map(a => (a.innerText || a.textContent || '').trim() + '|' + (a.getAttribute('href') || ''))
             .sort().join('\n')""")
@@ -284,7 +284,7 @@ def _result_page_signature(page):
     except Exception:
         pass
     try:
-        return page.locator("#mainForm\:searchResults_data tr").evaluate_all(
+        return page.locator(r"#mainForm\:searchResults_data tr").evaluate_all(
             "rows => rows.map(r => (r.innerText || '').trim()).filter(Boolean).join('\n')")
     except Exception:
         try:
