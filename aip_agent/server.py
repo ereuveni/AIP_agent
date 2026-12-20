@@ -493,7 +493,32 @@ def browser_open(url: str, icao: Optional[str] = None):
 def _search_ead_on_owner_thread(icao, categories):
     from .ead_basic import search_charts
     browser_state["active_icao"] = icao
-    return search_charts(browser_state.get("page"), icao, categories)
+    context = browser_state.get("context")
+    page = browser_state.get("page")
+    if context is None or page is None or page.is_closed():
+        _browser_open_on_owner_thread("https://www.ead.eurocontrol.int/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
+        page = browser_state.get("page")
+    return search_charts(page, icao, categories)
+
+
+def _ead_login_status_on_owner_thread():
+    from .ead_basic import login_status
+    context = browser_state.get("context")
+    if not context:
+        return "unknown"
+    from .ead_basic import _visible
+    pages = [p for p in context.pages if not p.is_closed()]
+    for page in reversed(pages):
+        try:
+            if _visible(page.locator("input[type=password]")):
+                continue
+            state = login_status(page)
+            if state == "signed_in":
+                browser_state["page"] = page
+                return state
+        except Exception:
+            continue
+    return login_status(browser_state.get("page"))
 
 
 def _browser_request_bytes_on_owner_thread(url, timeout):
@@ -593,7 +618,14 @@ def home():
 
 @app.get("/api/status")
 def status():
+    ead_login = "unknown"
+    if browser_state.get("context") is not None:
+        try:
+            ead_login = _call_browser(_ead_login_status_on_owner_thread)
+        except Exception:
+            pass
     return {"ollama": ollama_status(), "browser_open": browser_state["context"] is not None,
+            "ead_login": ead_login,
             "model_loading": SETTINGS["ollama_keep_alive"], "chart_root": str(CHARTS)}
 
 @app.post("/api/chat")
@@ -710,7 +742,14 @@ def scan_airport(req: AirportRequest):
             if browser_state.get("context") is None:
                 browser_open(source.get("index_url"), icao)
             from .ead_basic import search_charts
-            result = _call_browser(_search_ead_on_owner_thread, icao, set(SETTINGS["included_chart_categories"]))
+            try:
+                result = _call_browser(_search_ead_on_owner_thread, icao, set(SETTINGS["included_chart_categories"]))
+            except Exception as first_error:
+                if not any(token in str(first_error).lower() for token in ("target page", "context or browser has been closed", "browser has been closed")):
+                    raise
+                stop_browser()
+                browser_open(source.get("index_url"), icao)
+                result = _call_browser(_search_ead_on_owner_thread, icao, set(SETTINGS["included_chart_categories"]))
             active_page = result.pop("_page_obj", None)
             if active_page is not None:
                 browser_state["page"] = active_page
