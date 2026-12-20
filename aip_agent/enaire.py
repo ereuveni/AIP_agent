@@ -74,7 +74,7 @@ def discover(icao: str, source: dict) -> dict:
     effective_date = cycle.group(1).upper() if cycle else None
     found = []
     for row in parser.rows:
-        label = row["label"]
+        label = re.sub(r"\s+PDF$", "", row["label"], flags=re.I)
         match = CHART.match(label)
         if not match or match.group("icao").upper() != icao or match.group("kind").upper() not in INCLUDED:
             continue
