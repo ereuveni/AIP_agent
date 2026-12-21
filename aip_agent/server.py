@@ -442,6 +442,9 @@ def _close_browser_on_owner_thread():
 def stop_browser():
     global browser_commands, browser_thread
     with browser_lock:
+        # A catalog belongs to the browser session that produced it.
+        # Explicit closes and browser recovery both invalidate all EAD scans.
+        ead_catalogs.clear()
         thread = browser_thread
         commands = browser_commands
         if thread is not None and thread.is_alive() and commands is not None:
@@ -487,6 +490,8 @@ def _browser_open_on_owner_thread(url: str, icao: Optional[str] = None):
 def browser_open(url: str, icao: Optional[str] = None):
     if not re.match(r"^https?://", url.strip(), re.I):
         raise ValueError("Only http:// and https:// URLs are allowed.")
+    # Navigating independently of a scan can invalidate its selected links.
+    ead_catalogs.clear()
     return _call_browser(_browser_open_on_owner_thread, url, icao)
 
 
@@ -496,7 +501,7 @@ def _search_ead_on_owner_thread(icao, categories):
     context = browser_state.get("context")
     page = browser_state.get("page")
     if context is None or page is None or page.is_closed():
-        _browser_open_on_owner_thread("https://www.ead.eurocontrol.int/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
+        _browser_open_on_owner_thread("https://<scrubbed-url-domain>/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
         page = browser_state.get("page")
     return search_charts(page, icao, categories)
 
@@ -715,6 +720,8 @@ def airports():
 def scan_airport(req: AirportRequest):
     icao = req.icao.strip().upper()
     if not re.fullmatch(r"[A-Z]{4}", icao): raise HTTPException(400, "Enter a four-letter ICAO code.")
+    # A failed, partial, or exceptional rescan must never leave prior links downloadable.
+    ead_catalogs.pop(icao, None)
     source = source_for(icao)
     if not source: raise HTTPException(404, f"No configured official AIP source for {icao}.")
     if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france"}:
@@ -773,6 +780,8 @@ def scan_airport(req: AirportRequest):
             if result.get("status") == "ok":
                 source_overrides.pop(icao, None)
                 result["charts"] = order_chart_records(result.get("charts", []))
+                # Bind only complete search results to the producing Playwright context.
+                result["_browser_context_id"] = id(browser_state.get("context"))
                 ead_catalogs[icao] = result
                 log("ead_search", f"{icao}: found {result['discovered']} requested chart links", "success")
             else:
@@ -796,10 +805,15 @@ def download_airport(req: AirportRequest):
         raise HTTPException(404, f"No configured official AIP source for {icao}.")
     if source.get("adapter") == "ead_basic_browser":
         catalog = ead_catalogs.get(icao)
-        if not catalog:
-            raise HTTPException(409, "Scan this airport in EAD Basic first so the agent can select only matching charts.")
-        if browser_state.get("context") is None:
+        if not catalog or catalog.get("status") != "ok":
+            raise HTTPException(409, "Scan this airport successfully in EAD Basic before downloading charts.")
+        context = browser_state.get("context")
+        if context is None:
             raise HTTPException(409, "The EAD browser session is closed. Scan the airport again to reopen it.")
+        if (catalog.get("_browser_context_id") != id(context)
+                or browser_state.get("active_icao") != icao):
+            ead_catalogs.pop(icao, None)
+            raise HTTPException(409, "EAD search results belong to a different browser state. Scan this airport again.")
         direct = order_chart_records([chart for chart in catalog.get("charts", []) if chart.get("is_pdf") and chart.get("url")])
         if not direct:
             raise HTTPException(409, "EAD search found no direct PDF links for the requested charts. The search results remain visible in the dedicated browser.")
