@@ -239,6 +239,8 @@ def bookmark_title_for_chart(path: Path, icao: str, titles: dict[str, str]):
     title = re.sub(r"^\s*\d{4}-\d{2}-\d{2}\s+", "", title)
     title = re.sub(r"\b[^\s]+\.pdf\b", "", title, flags=re.I)
     title = re.sub(r"^\s*AIRAC\s+", "", title, flags=re.I)
+    # EAD's table status is useful in source metadata but not in bookmark names.
+    title = re.sub(r"\bNON-AIRAC\b", "", title, flags=re.I)
     title = re.sub(rf"^\s*AD\s+\d+\s+{re.escape(icao)}\s+", "", title, flags=re.I)
     title = " ".join(title.split()).strip(" :-|")
     if title:
