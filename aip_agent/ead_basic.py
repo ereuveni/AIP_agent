@@ -88,12 +88,28 @@ def _choose(page, predicate, *, reverse=False):
         select = selects.nth(index)
         for value, label in _options(select):
             if predicate(label):
-                if value:
-                    select.select_option(value=value, timeout=5000)
-                else:
-                    select.select_option(label=label, timeout=5000)
-                return label
+                try:
+                    if value:
+                        select.select_option(value=value, timeout=5000)
+                        # Verify the applied value; an AJAX refresh might have
+                        # replaced the form while the selection was in flight.
+                        if select.input_value(timeout=5000) != value:
+                            continue
+                    else:
+                        select.select_option(label=label, timeout=5000)
+                        selected = select.locator("option:checked").first.inner_text(timeout=5000).strip()
+                        if selected != label:
+                            continue
+                    return label
+                except Exception:
+                    continue
     return None
+
+
+def _missing_required_filters(authority, aip_type, part):
+    """Fail closed when the official publisher, Charts type, or AD scope is unknown."""
+    return [name for name, value in (("authority", authority), ("AIP type=Charts", aip_type),
+                                     ("part=AD", part)) if not value]
 
 
 def _click_advanced(page):
@@ -502,6 +518,10 @@ def search_charts(page, icao, category_prefixes):
     language = _choose(page, lambda label: label.strip().upper() == "ENGLISH" or bool(re.match(r"^EN(?:\b|\s*[-(])", label.strip(), re.I)))
     aip_type = _choose(page, lambda label: label.strip().lower() == "charts")
     part = _choose(page, lambda label: bool(re.match(r"^AD(?:\b|\s*[-(])", label.strip(), re.I)), reverse=True)
+    missing = _missing_required_filters(authority, aip_type, part)
+    if missing:
+        return {"status": "filter_not_applied", "message": "EAD did not confirm required search filters: " + ", ".join(missing) + ". Search was not submitted.",
+                "icao": icao, "authority": authority, "aip_type": aip_type, "part": part, **inspect(page)}
     # Authority changes may trigger an asynchronous form refresh. Let it
     # settle before writing the per-airport document heading, or the response
     # can restore the previous airport's value over our edit.
@@ -555,6 +575,9 @@ def search_charts(page, icao, category_prefixes):
     if not filtered and reported_count and reported_count > 250:
         status = "filter_not_applied"
         message = f"EAD returned {reported_count} broad results; the airport heading filter may not have applied, so the agent did not download anything."
+    elif not filtered:
+        # Empty coverage is distinguishable from a successful chart discovery.
+        status = "no_matching_links" if reported_count else "no_results"
     if not page_walk.get("complete"):
         status = "partial_results"
         message = "EAD did not load every result page. The agent kept the partial chart list from download so it cannot be mistaken for complete coverage."
