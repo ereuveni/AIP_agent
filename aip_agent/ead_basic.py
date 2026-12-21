@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 
 CHART_PATTERNS = [
@@ -302,6 +302,14 @@ def _collect_results(page, icao):
             if not category:
                 continue
             url = urljoin(page.url, href) if href and not href.lower().startswith("javascript:") else ""
+            # EAD renders a second, empty redirect anchor in each result row
+            # for its row/document action. It shares the chart's row text but
+            # is not a downloadable document and must not count as a chart.
+            parts = urlsplit(url)
+            if "/aip/redirect" in parts.path.lower():
+                target = parse_qs(parts.query, keep_blank_values=True).get("link", [""])[0]
+                if not target.strip():
+                    continue
             if not url or url in seen:
                 continue
             # Use a PDF link if available; non-PDF links are returned for diagnostic purposes only.
