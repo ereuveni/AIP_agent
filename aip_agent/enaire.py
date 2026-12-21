@@ -1,6 +1,7 @@
 """Small, deterministic adapter for ENAIRE's public AIP chart index."""
 from __future__ import annotations
 
+import hashlib
 import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -62,6 +63,19 @@ def _direct_pdf_url(base_url: str, hrefs: list[str]) -> str:
     return ""
 
 
+def _download_chart_id(number: str, url: str, label: str) -> str:
+    """Distinguish charts that share a publisher page number.
+
+    The app uses chart_id to name downloaded PDFs. Prefix with the official
+    page number for readability and add an identity suffix so same-numbered
+    procedures cannot silently overwrite each other. Hash the full source URL
+    when available; otherwise use the chart label for display-only entries.
+    """
+    identity = url if url else label
+    stamp = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16].upper()
+    return f"{number}-{stamp}"
+
+
 def discover(icao: str, source: dict) -> dict:
     icao = icao.upper().strip()
     index_url = source.get("index_url", "https://<scrubbed-url-domain>/AIP/")
@@ -85,7 +99,8 @@ def discover(icao: str, source: dict) -> dict:
         found.append({
             "icao": icao,
             "category": kind,
-            "chart_id": number,
+            "chart_id": _download_chart_id(number, url, label),
+            "publisher_chart_number": number,
             "title": label,
             "label": label,
             "description": description,
