@@ -23,7 +23,7 @@ small{color:#9caec4}.list{max-height:240px;overflow:auto;font-size:12px;line-hei
 @media(max-width:800px){.grid{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}}
 </style></head>
 <body><div class="wrap">
-<header><div><h1>European AIP Chart Agent</h1><div class="muted">Local Windows application · Original official PDFs only</div></div><div class="status"><span class="pill" id="ollama">Checking Ollama…</span><span class="pill" id="browser">Browser closed</span></div></header>
+<header><div><h1>European AIP Chart Agent</h1><div class="muted">Local Windows application · Original official PDFs only</div></div><div class="status"><span class="pill" id="ollama">Checking Ollama…</span><span class="pill" id="browser">Browser closed</span><button class="secondary" onclick="shutdownAgent()">Close Agent</button></div></header>
 <div class="notice">Uses EUROCONTROL EAD Basic where available, with configured national sources for Spain and Israel and an AIP:Aero fallback for French airports missing from EAD. The French fallback downloads only chart PDFs linked from the official SIA publisher. Collections cover aerodrome, parking, ground movement, departure, arrival, approach, and published transition charts. Check each chart's AIRAC date.</div>
 <div class="grid">
 <section class="panel"><h2>Agent chat</h2><div id="chatlog"><p class="msg assistant">Use Airport chart collection to scan configured sources. French airports with no EAD chart results automatically fall back to the AIP:Aero index and official French SIA chart PDFs.</p></div>
@@ -41,6 +41,7 @@ function addMsg(role,text){const p=document.createElement('p');p.className='msg 
 async function sendChat(){const el=document.getElementById('prompt'),b=document.getElementById('send'),v=el.value.trim();if(!v)return;addMsg('user',v);el.value='';b.disabled=true;try{const d=await api('/api/chat',{method:'POST',body:JSON.stringify({message:v})});addMsg('assistant',d.answer)}catch(e){addMsg('assistant','Error: '+e.message)}finally{b.disabled=false}}
 async function openBrowser(icao=null){const url=document.getElementById('url').value.trim();try{const d=await api('/api/browser/open',{method:'POST',body:JSON.stringify({url,icao})});addMsg('assistant','Browser opened: '+d.title+' ('+d.url+'). Downloads will be filed under '+(icao||'inbox')+'.');refresh()}catch(e){addMsg('assistant','Browser error: '+e.message)}}
 async function closeBrowser(){try{await api('/api/browser/close',{method:'POST'});refresh()}catch(e){alert(e.message)}}
+async function shutdownAgent(){const button=document.querySelector('button[onclick="shutdownAgent()"]');if(button){button.disabled=true;button.textContent='Closing…'}try{await api('/api/shutdown',{method:'POST'});window.close();document.body.innerHTML='<main style="padding:32px;font:16px system-ui">AIP Chart Agent closed.</main>'}catch(e){if(button){button.disabled=false;button.textContent='Close Agent'}alert('Could not close the agent: '+e.message)}}
 async function scanAirport(icao){
   icao=String(icao||'').trim().toUpperCase();
   const box=document.getElementById('airportResult');

@@ -690,6 +690,17 @@ def close_site():
     log("browser_close", "Dedicated browser profile closed", "success")
     return {"closed": True}
 
+
+@app.post("/api/shutdown")
+def shutdown_agent():
+    """Stop the local server so the waiting start.bat process can exit."""
+    stop_browser()
+    def stop_process():
+        time.sleep(0.5)
+        os._exit(0)
+    threading.Thread(target=stop_process, name="AIP-Shutdown", daemon=True).start()
+    return {"status": "shutting_down"}
+
 @app.get("/api/downloads")
 def downloads():
     with db() as c:
