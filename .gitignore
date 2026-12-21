@@ -1,0 +1,32 @@
+# Session state may contain authentication cookies and tokens.
+/browser_profile/
+
+# Downloaded aviation documents and generated bundles.
+/downloads/
+/charts/
+
+# Runtime SQLite database, journals, and application logs.
+/data/*.sqlite3
+/data/*.sqlite3-*
+/data/*.db
+/data/*.db-*
+/logs/
+
+# Python local environments, caches and packaging artifacts.
+/.venv/
+/venv/
+/__pycache__/
+**/__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.coverage
+/dist/
+/build/
+*.egg-info/
+
+# IDE and machine-local configuration.
+/.vscode/
+/.idea/
+.env
+.env.*
+!.env.example
