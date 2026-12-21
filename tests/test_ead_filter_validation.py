@@ -62,6 +62,8 @@ class FakePage:
     def locator(self, selector):
         if selector == "select:visible":
             return self.selects
+        if selector == "input[type=password]":
+            return object()
         raise AssertionError(selector)
 
 
