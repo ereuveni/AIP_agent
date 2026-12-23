@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json, os, re, sqlite3, threading, time, hashlib
 import shutil
+import subprocess
 import queue
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
@@ -20,16 +21,69 @@ DOWNLOADS = ROOT / SETTINGS["download_directory"]
 CHARTS = ROOT / SETTINGS["chart_directory"]
 PROFILE = ROOT / SETTINGS["browser_profile"]
 SOURCE_FILE = ROOT / "config" / "aip_sources.json"
+ollama_process = None
+ollama_loader = None
+agent_server = None
+
+
+def load_ollama_model():
+    """Start a local Ollama service if needed, then load the configured model."""
+    global ollama_process
+    url = SETTINGS["ollama_url"].rstrip("/")
+    if not ollama_status()["online"]:
+        if not re.match(r"^http://(?:127\.0\.0\.1|localhost)(?::\d+)?$", url, re.I):
+            return
+        executable = shutil.which("ollama")
+        if not executable:
+            return
+        try:
+            ollama_process = subprocess.Popen(
+                [executable, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for _ in range(60):
+                if ollama_status()["online"]:
+                    break
+                if ollama_process.poll() is not None:
+                    return
+                time.sleep(0.5)
+        except OSError:
+            return
+    try:
+        requests.post(url + "/api/generate", json={
+            "model": SETTINGS["ollama_model"], "stream": False,
+            "keep_alive": SETTINGS.get("ollama_keep_alive", -1),
+            "options": {"num_ctx": int(SETTINGS.get("ollama_num_ctx", 8192))},
+        }, timeout=300).raise_for_status()
+    except requests.RequestException:
+        pass
+
+
+def unload_ollama_model():
+    """Release the agent's model and stop only the service we started."""
+    try:
+        requests.post(SETTINGS["ollama_url"].rstrip("/") + "/api/generate", json={
+            "model": SETTINGS["ollama_model"], "keep_alive": 0, "stream": False,
+        }, timeout=15).raise_for_status()
+    except requests.RequestException:
+        pass
+    if ollama_process is not None and ollama_process.poll() is None:
+        ollama_process.terminate()
 for p in (DOWNLOADS, CHARTS, PROFILE, ROOT / "logs", ROOT / "data"):
     (ROOT / p).mkdir(parents=True, exist_ok=True) if not p.is_absolute() else p.mkdir(parents=True, exist_ok=True)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global ollama_loader
     init_db()
+    ollama_loader = threading.Thread(target=load_ollama_model, name="AIP-Ollama-Load", daemon=True)
+    ollama_loader.start()
     try:
         yield
     finally:
         stop_browser()
+        if ollama_loader is not None:
+            ollama_loader.join(timeout=330)
+        unload_ollama_model()
 
 app = FastAPI(title="European AIP Chart Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
 browser_lock = threading.Lock()
@@ -696,10 +750,16 @@ def close_site():
 @app.post("/api/shutdown")
 def shutdown_agent():
     """Stop the local server so the waiting start.bat process can exit."""
-    stop_browser()
     def stop_process():
         time.sleep(0.5)
-        os._exit(0)
+        if agent_server is not None:
+            agent_server.should_exit = True
+        else:
+            stop_browser()
+            if ollama_loader is not None:
+                ollama_loader.join(timeout=330)
+            unload_ollama_model()
+            os._exit(0)
     threading.Thread(target=stop_process, name="AIP-Shutdown", daemon=True).start()
     return {"status": "shutting_down"}
 
@@ -928,4 +988,6 @@ def download_airport(req: AirportRequest):
         raise HTTPException(502, f"Download failed: {e}")
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=SETTINGS["app_host"], port=SETTINGS["app_port"], log_level="warning")
+    agent_server = uvicorn.Server(uvicorn.Config(
+        app, host=SETTINGS["app_host"], port=SETTINGS["app_port"], log_level="warning"))
+    agent_server.run()

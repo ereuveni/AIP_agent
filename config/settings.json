@@ -3,7 +3,7 @@
   "app_port": 8765,
   "ollama_url": "http://127.0.0.1:11434",
   "ollama_model": "qwen3:14b",
-  "ollama_keep_alive": "0",
+  "ollama_keep_alive": -1,
   "ollama_num_ctx": 8192,
   "browser_headless": false,
   "download_directory": "downloads/inbox",
