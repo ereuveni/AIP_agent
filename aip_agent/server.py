@@ -89,7 +89,7 @@ def pdf_effective_date(path: Path):
 def filename_chart(filename: str):
     name = filename.upper()
     airport = next((code for code in ("LIMC", "LEBL") if code in name), None)
-    category = next((code for code in ("ADC", "PDC", "GMC", "SID", "STAR", "TRAN", "IAC") if re.search(rf"(?<![A-Z]){code}(?![A-Z])", name)), None)
+    category = next((code for code in ("INITIAL_CLIMB", "ADC", "PDC", "GMC", "SID", "STAR", "TRAN", "IAC") if re.search(rf"(?<![A-Z]){code}(?![A-Z])", name)), None)
     return airport, category
 
 INTENTIONALLY_BLANK_RE = re.compile(
@@ -171,16 +171,16 @@ def chart_group_order(category: str, title: str = ""):
     """Global AIP chart sequence, with departure and arrival transitions separated."""
     category = (category or "").upper()
     ranks = {"ADC": 0, "PARKING": 1, "PDC": 1, "GMC": 2,
-             "SID": 3, "TRAN": 4, "STAR": 6, "IAC": 7}
+             "INITIAL_CLIMB": 3, "SID": 4, "TRAN": 5, "STAR": 7, "IAC": 8}
     if category == "TRAN":
         upper = (title or "").upper()
         if re.search(r"\b(?:ARR(?:IVAL)?|STAR)\b", upper):
-            return (5, 0)
+            return (6, 0)
         if re.search(r"\b(?:DEP(?:ARTURE)?|SID)\b", upper):
-            return (4, 0)
+            return (5, 0)
         if re.search(r"\b(?:ENROUTE|EN-ROUTE|TO ENR|TO ENROUTE)\b", upper):
-            return (4, 0)
-        return (5, 0)  # Unspecified transitions are usually approach transitions.
+            return (5, 0)
+        return (6, 0)  # Unspecified transitions are usually approach transitions.
     return (ranks.get(category, 8), 0)
 
 
@@ -249,9 +249,9 @@ def bookmark_title_for_chart(path: Path, icao: str, titles: dict[str, str]):
     categories = {
         "ADC": "Aerodrome Chart", "GMC": "Ground Movement Chart",
         "PARKING": "Parking and Docking Chart", "PDC": "Parking and Docking Chart",
-        "SID": "SID", "STAR": "STAR", "IAC": "Approach Chart", "TRAN": "Transition Chart"
+        "SID": "SID", "INITIAL_CLIMB": "Initial Climb", "STAR": "STAR", "IAC": "Approach Chart", "TRAN": "Transition Chart"
     }
-    category_match = re.match(rf"^{re.escape(icao)}_([A-Z]+)_", path.name, re.I)
+    category_match = re.match(rf"^{re.escape(icao)}_(INITIAL_CLIMB|[A-Z]+)_", path.name, re.I)
     category = categories.get(category_match.group(1).upper(), "Chart") if category_match else "Chart"
     page_match = re.search(rf"_AD_2_{re.escape(icao)}_(\d+(?:[-_]\d+)?)_EN(?:_|\.pdf$)", path.name, re.I)
     page_id = page_match.group(1).replace("_", "-") if page_match else ""
@@ -280,10 +280,12 @@ def bookmark_group_for_chart(category: str, title: str = ""):
         return "Ground Movement & Taxi Charts", None
     if category == "SID":
         return "SIDs", None
+    if category == "INITIAL_CLIMB":
+        return "Initial Climb Charts", None
     if category == "STAR":
         return "STARs", None
     if category == "TRAN":
-        return ("Departures (Transitions)" if chart_group_order(category, title)[0] == 4
+        return ("Departures (Transitions)" if chart_group_order(category, title)[0] == 5
                 else "Approach Transitions"), None
     if category == "IAC":
         if re.search(r"\b(?:VISUAL APPROACH|VAC)\b", upper):

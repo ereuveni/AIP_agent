@@ -76,7 +76,7 @@ Add only official publisher sources to `config/aip_sources.json` after verifying
 - Download access complies with the publisher's terms and authentication rules.
 
 The intended category allowlist is:
-`AD`, `ADC`, `GMC`, `PARKING`, `DOCKING`, `SID`, `STAR`, `IAC`, `TRAN`, `IFR_TRANSITION`.
+`AD`, `ADC`, `GMC`, `PARKING`, `DOCKING`, `SID`, `INITIAL_CLIMB`, `STAR`, `IAC`, `TRAN`, `IFR_TRANSITION`.
 
 Excluded:
 `VAC`, general `ENROUTE`, and `ATC`.

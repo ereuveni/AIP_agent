@@ -49,8 +49,8 @@ class _Links(HTMLParser):
             self._row = None
 
 
-CHART = re.compile(r"^AD\s+2\s+(?P<icao>[A-Z]{4})\s+(?P<kind>ADC|PDC|GMC|SID|STAR|TRAN|IAC)\s+(?P<number>[0-9]+(?:\.[0-9]+)?)\b", re.I)
-INCLUDED = {"ADC", "PDC", "GMC", "SID", "STAR", "TRAN", "IAC"}
+CHART = re.compile(r"^AD\s+2\s+(?P<icao>[A-Z]{4})\s+(?P<kind>INITIAL\s+CLIMB|ADC|PDC|GMC|SID|STAR|TRAN|IAC)\s+(?P<number>[0-9]+(?:\.[0-9]+)?)\b", re.I)
+INCLUDED = {"ADC", "PDC", "GMC", "SID", "STAR", "TRAN", "IAC", "INITIAL_CLIMB"}
 
 
 def _direct_pdf_url(base_url: str, hrefs: list[str]) -> str:
@@ -92,7 +92,7 @@ def discover(icao: str, source: dict) -> dict:
         match = CHART.match(label)
         if not match or match.group("icao").upper() != icao or match.group("kind").upper() not in INCLUDED:
             continue
-        kind = match.group("kind").upper()
+        kind = re.sub(r"\s+", "_", match.group("kind").upper())
         number = match.group("number")
         description = label[match.end():].strip(" :-")
         url = _direct_pdf_url(response.url, row["hrefs"])

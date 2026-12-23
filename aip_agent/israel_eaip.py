@@ -96,6 +96,8 @@ class _ChartSection(HTMLParser):
 
 def _category(filename: str):
     name = filename.upper()
+    if re.search(r"(?:^|_)INITIAL[_ -]CLIMB(?:[-_]|\.)", name):
+        return "INITIAL_CLIMB"
     if re.search(r"(?:^|_)ADC(?:_|\.)", name):
         return "ADC"
     if re.search(r"(?:^|_)(?:APDC[A-Z0-9]*|PDC|PARKING)(?:_|\.)", name):
@@ -132,6 +134,8 @@ def _friendly_title(kind: str, filename: str, source_title: str = ""):
     stem = re.sub(r"_V\d+", "", stem, flags=re.I)
     stem = re.sub(r"_en$", "", stem, flags=re.I)
     stem = stem.replace("_", " ").strip(" -")
+    if kind == "INITIAL_CLIMB":
+        return "Initial Climb Chart — " + re.sub(r"^INITIAL[ -]CLIMB\s*", "", stem, flags=re.I).strip(" -")
     if kind == "ADC":
         return "Aerodrome Chart — ICAO"
     if kind == "PARKING":
