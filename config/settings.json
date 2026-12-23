@@ -19,6 +19,7 @@
     "PARKING",
     "DOCKING",
     "SID",
+    "INITIAL_CLIMB",
     "STAR",
     "IAC",
     "TRAN",

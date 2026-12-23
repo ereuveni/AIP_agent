@@ -53,6 +53,8 @@ def _category(stem: str):
     # DATA_* files are coding tables, not the published procedure charts.
     if re.match(r"^AD_2_[A-Z]{4}_DATA_", name):
         return None
+    if re.search(r"(?:^|_)INITIAL_CLIMB(?:_|$)", name):
+        return "INITIAL_CLIMB"
     if re.search(r"(?:^|_)ADC(?:_|$)", name):
         return "ADC"
     if re.search(r"(?:^|_)APDC(?:_|$)", name):
@@ -120,12 +122,13 @@ def discover(icao: str, source: dict) -> dict:
             "PARKING": "Aircraft Parking/Docking Chart",
             "GMC": "Ground Movement Chart",
             "SID": "Standard Instrument Departure",
+            "INITIAL_CLIMB": "Initial Climb Chart",
             "STAR": "Standard Instrument Arrival",
             "TRAN": "Instrument Transition Chart",
             "IAC": "Instrument Approach Chart",
         }[category]
         detail = re.sub(rf"^AD_2_{re.escape(icao)}_", "", stem, flags=re.I)
-        detail = re.sub(r"^(?:ADC|APDC|GMC|SID|STAR|TRAN|TRANS|IAC)_?", "", detail, flags=re.I)
+        detail = re.sub(r"^(?:INITIAL_CLIMB|ADC|APDC|GMC|SID|STAR|TRAN|TRANS|IAC)_?", "", detail, flags=re.I)
         title = f"{family} — {detail.replace('_', ' ')}".strip(" —")
         charts.append({
             "icao": icao,

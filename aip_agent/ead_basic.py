@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 
 CHART_PATTERNS = [
+    ("INITIAL_CLIMB", re.compile(r"(?<![A-Z0-9])INITIAL[\s_-]+CLIMB(?![A-Z0-9])", re.I)),
     ("TRAN", re.compile(r"\b(?:TRAN|TRANSITION)\b", re.I)),
     ("SID", re.compile(r"\b(?:SID|STANDARD (?:INSTRUMENT )?DEPARTURE|OMNIDIRECTIONAL DEPARTURE)\b", re.I)),
     ("STAR", re.compile(r"\b(?:STAR|STANDARD (?:INSTRUMENT )?ARRIVAL)\b", re.I)),
