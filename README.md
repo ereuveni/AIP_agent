@@ -7,7 +7,7 @@ A local Windows application scaffold for retrieving and organizing **original of
 Implemented:
 - Local web interface at `http://127.0.0.1:8765`
 - Ollama chat integration (Qwen3 14B by default)
-- On-demand model loading (`keep_alive: "0"`)
+- Model loading at agent startup and unloading when the agent closes
 - Dedicated persistent Playwright Chromium profile
 - Manual website login and persistent browser session
 - Browser download capture into `downloads/inbox`
@@ -48,7 +48,7 @@ The first model download is several GB. The model tag is configurable in `config
 
 ## GPU-first configuration
 
-The default settings use Qwen3 14B, context 8192, one request at a time, and `keep_alive: "0"` so Ollama unloads the model after each request. Ollama normally selects the NVIDIA GPU automatically when supported.
+The default settings use Qwen3 14B and context 8192. The agent loads the model in the background at startup and keeps it loaded between requests. Close Agent unloads the model. If Ollama is offline, the agent starts the local service when the `ollama` executable is on PATH and stops that service when it closes. An already running Ollama service stays running. Ollama normally selects the NVIDIA GPU automatically when supported.
 
 Check GPU use in another terminal:
 
