@@ -15,6 +15,7 @@ Implemented:
 - SQLite download and activity records
 - Source configuration and LIMC/LEBL airport collection controls
 - ENAIRE index scanning for ADC, PDC, GMC, SID, STAR, TRAN and IAC charts, with direct PDF downloads and change detection
+- NATS UK AIP scanning for EG airports, resolving the current online edition and downloading charts from AD 2.24
 - EUROCONTROL EAD Basic browser search for supported European ICAO prefixes, including LIMC
 - Download records with airport/category labels and explicit PDF effective date when readable
 - A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, while original chart PDFs remain unchanged

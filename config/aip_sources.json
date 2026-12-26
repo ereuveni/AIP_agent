@@ -13,7 +13,6 @@
         "ED",
         "EE",
         "EF",
-        "EG",
         "EH",
         "EI",
         "EK",
@@ -56,6 +55,17 @@
       "adapter": "ead_basic_browser",
       "method": "browser_assisted",
       "notes": "Free registered EAD Basic account. The agent uses the dedicated authenticated browser to open PAMS Light, set the country from the ICAO prefix, search AIP Type=Charts and Part=AD by airport ICAO, filter requested chart families, and download matching PDF results. European ICAO prefixes are listed in airport_prefixes; airport-specific official sources override this fallback. EAD Basic is for general purposes and not operational use."
+    },
+    {
+      "name": "NATS UK AIP",
+      "country": "United Kingdom",
+      "airports": [],
+      "airport_prefixes": ["EG"],
+      "source_url": "https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/AIP/",
+      "index_url": "https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/AIP/",
+      "adapter": "nats_uk_aip",
+      "method": "dynamic_public_index",
+      "notes": "Resolve the current Online Version on each scan and collect chart PDFs from the requested aerodrome's AD 2.24 section."
     },
     {
       "name": "ENAIRE AIP Spain",

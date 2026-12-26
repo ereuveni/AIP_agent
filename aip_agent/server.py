@@ -645,6 +645,10 @@ def source_for(icao: str):
         return exact
     if icao in source_overrides:
         return source_overrides[icao]
+    prefix_source = next((s for s in sources if s.get("adapter") != "ead_basic_browser" and
+                          icao[:2] in s.get("airport_prefixes", [])), None)
+    if prefix_source:
+        return prefix_source
     return next((s for s in sources if s.get("adapter") == "ead_basic_browser" and
                  icao[:2] in s.get("airport_prefixes", [])), None)
 
@@ -799,9 +803,12 @@ def scan_airport(req: AirportRequest):
     ead_catalogs.pop(icao, None)
     source = source_for(icao)
     if not source: raise HTTPException(404, f"No configured official AIP source for {icao}.")
-    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france"}:
+    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip"}:
         try:
-            if source.get("adapter") == "israel_eaip":
+            if source.get("adapter") == "nats_uk_aip":
+                from .nats_uk import discover
+                publisher = "NATS UK AIP"
+            elif source.get("adapter") == "israel_eaip":
                 from .israel_eaip import discover
                 publisher = "Israel eAIP"
             elif source.get("adapter") == "aipaero_france":
@@ -816,7 +823,8 @@ def scan_airport(req: AirportRequest):
             return result
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
-            publisher = "Israel eAIP" if source.get("adapter") == "israel_eaip" else "ENAIRE index"
+            publisher = {"nats_uk_aip": "NATS UK AIP", "israel_eaip": "Israel eAIP",
+                         "aipaero_france": "French SIA", "enaire_public_index": "ENAIRE index"}[source.get("adapter")]
             raise HTTPException(502, f"{publisher} could not be read: {e}")
     if source.get("adapter") == "ead_basic_browser":
         try:
@@ -931,10 +939,12 @@ def download_airport(req: AirportRequest):
                 "blank_pages_removed": bundle_info["removed_blank_pages"] if bundle_info else 0,
                 "folder": str(destination), "bundle": str(bundle_info["path"]) if bundle_info else None,
                 "manifest": str(manifest)}
-    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france"}:
+    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip"}:
         raise HTTPException(400, "Configured source has no supported chart downloader.")
     try:
-        if source.get("adapter") == "israel_eaip":
+        if source.get("adapter") == "nats_uk_aip":
+            from .nats_uk import discover
+        elif source.get("adapter") == "israel_eaip":
             from .israel_eaip import discover
         elif source.get("adapter") == "aipaero_france":
             from .france_aipaero import discover

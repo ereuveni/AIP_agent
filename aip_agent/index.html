@@ -56,6 +56,9 @@ async function scanAirport(icao){
     let info=icao+': found '+charts.length+' requested chart entries ('+Object.entries(counts).map(([k,v])=>k+' '+v).join(', ')+').';
     if(d.publisher_effective_date)info+=' Publisher AIP date: '+d.publisher_effective_date+'.';
     if(d.authority)info+=' Authority: '+d.authority+'.';
+    if(d.status==='no_charts'||d.status==='no_matching_links'||d.status==='no_results'){
+      box.textContent=info+' '+(d.message||'The source returned no matching charts.');return;
+    }
     if(d.status!=='ok'){
       const walk=d.page_walk;
       const pages=walk?` Pages loaded: ${(walk.visited||[]).length}/${walk.planned}.`:'';
