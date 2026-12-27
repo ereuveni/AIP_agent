@@ -123,8 +123,6 @@ def discover(icao: str, source: dict) -> dict:
         if re.search(r"\bCODING TABLES?\b", title, re.I):
             continue
         category = _classify(f"{label} {row}")
-        if not category and re.search(r"\bINITIAL APPROACH PROCEDURES?\b", title, re.I):
-            category = "TRAN"
         if not category and re.search(r"\b(?:NON[- ]AIRWAY|INSTRUMENT) DEPARTURES?\b", title, re.I):
             category = "SID"
         if not category and re.search(r"\b(?:NON[- ]AIRWAY|INSTRUMENT) ARRIVALS?\b", title, re.I):

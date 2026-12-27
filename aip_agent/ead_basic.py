@@ -263,6 +263,10 @@ def _classify(text):
         return None
     if re.search(r"\bENROUTE\b", upper) and not is_transition:
         return None
+    # Initial approach procedures can mention ILS or other approach aids.
+    # Keep these charts in the transition group before matching those aids.
+    if re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", upper):
+        return "TRAN"
     for category, pattern in CHART_PATTERNS:
         if pattern.search(text):
             return category
