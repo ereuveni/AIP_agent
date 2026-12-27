@@ -224,17 +224,20 @@ def page_is_empty(page, fitz):
 def chart_group_order(category: str, title: str = ""):
     """Global AIP chart sequence, with departure and arrival transitions separated."""
     category = (category or "").upper()
+    # Previously collected initial approach charts may be stored as IAC.
+    if category == "IAC" and re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", title or "", re.I):
+        return (7, 0)
     ranks = {"ADC": 0, "PARKING": 1, "PDC": 1, "GMC": 2,
-             "INITIAL_CLIMB": 3, "SID": 4, "TRAN": 5, "STAR": 7, "IAC": 8}
+             "INITIAL_CLIMB": 3, "SID": 4, "TRAN": 5, "STAR": 6, "IAC": 8}
     if category == "TRAN":
         upper = (title or "").upper()
         if re.search(r"\b(?:ARR(?:IVAL)?|STAR)\b", upper):
-            return (6, 0)
+            return (7, 0)
         if re.search(r"\b(?:DEP(?:ARTURE)?|SID)\b", upper):
             return (5, 0)
         if re.search(r"\b(?:ENROUTE|EN-ROUTE|TO ENR|TO ENROUTE)\b", upper):
             return (5, 0)
-        return (6, 0)  # Unspecified transitions are usually approach transitions.
+        return (7, 0)  # Unspecified transitions are usually approach transitions.
     return (ranks.get(category, 8), 0)
 
 
@@ -326,6 +329,8 @@ def bookmark_group_for_chart(category: str, title: str = ""):
     """Return the section and optional subsection for a chart bookmark."""
     category = (category or "").upper()
     upper = (title or "").upper()
+    if category in {"IAC", "TRAN"} and re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", upper):
+        return "Approach Transitions", None
     if category == "ADC":
         return "Aerodrome Charts", None
     if category in {"PARKING", "PDC"}:
