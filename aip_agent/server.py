@@ -224,6 +224,9 @@ def page_is_empty(page, fitz):
 def chart_group_order(category: str, title: str = ""):
     """Global AIP chart sequence, with departure and arrival transitions separated."""
     category = (category or "").upper()
+    from .ead_basic import is_ina_transition
+    if category == "IAC" and is_ina_transition(title):
+        return (7, 0)
     # Previously collected initial approach charts may be stored as IAC.
     if category == "IAC" and re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", title or "", re.I):
         return (7, 0)
@@ -329,6 +332,9 @@ def bookmark_group_for_chart(category: str, title: str = ""):
     """Return the section and optional subsection for a chart bookmark."""
     category = (category or "").upper()
     upper = (title or "").upper()
+    from .ead_basic import is_ina_transition
+    if category in {"IAC", "TRAN"} and is_ina_transition(title):
+        return "Approach Transitions", None
     if category in {"IAC", "TRAN"} and re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", upper):
         return "Approach Transitions", None
     if category == "ADC":

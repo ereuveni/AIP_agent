@@ -252,6 +252,13 @@ def login_status(page):
         return "unknown"
 
 
+def is_ina_transition(text):
+    """Identify named INA charts while retaining FNA approach charts."""
+    text = (text or "").upper()
+    return bool(re.search(r"(?<![A-Z0-9])INA(?![A-Z0-9])", text)
+                and not re.search(r"(?<![A-Z0-9])FNA(?![A-Z0-9])", text))
+
+
 def _classify(text):
     # Explicit non-target procedures take precedence over broad approach terms.
     upper = text.upper()
@@ -266,6 +273,8 @@ def _classify(text):
     # Initial approach procedures can mention ILS or other approach aids.
     # Keep these charts in the transition group before matching those aids.
     if re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", upper):
+        return "TRAN"
+    if is_ina_transition(text) and re.search(r"(?<![A-Z0-9])(?:RNP|RNAV)(?![A-Z0-9])", upper):
         return "TRAN"
     for category, pattern in CHART_PATTERNS:
         if pattern.search(text):
