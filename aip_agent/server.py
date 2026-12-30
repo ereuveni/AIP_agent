@@ -566,13 +566,49 @@ def browser_open(url: str, icao: Optional[str] = None):
 
 def _search_ead_on_owner_thread(icao, categories):
     from .ead_basic import search_charts
+    previous_source = browser_state.get("active_source")
+    browser_state["active_source"] = "ead"
     browser_state["active_icao"] = icao
     context = browser_state.get("context")
     page = browser_state.get("page")
     if context is None or page is None or page.is_closed():
         _browser_open_on_owner_thread("https://<scrubbed-url-domain>/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
         page = browser_state.get("page")
+    if previous_source == "croatia" and page is not None:
+        sources = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))["sources"]
+        ead = next(s for s in sources if s.get("adapter") == "ead_basic_browser")
+        page.goto(ead["index_url"], wait_until="domcontentloaded", timeout=60000)
     return search_charts(page, icao, categories)
+
+
+def _search_croatia_on_owner_thread(icao, source):
+    from .croatia_eaip import discover, PORTAL
+    context = browser_state.get("context")
+    page = browser_state.get("page")
+    if context is None or page is None or page.is_closed():
+        if context is not None and page is not None and page.is_closed():
+            pages = [p for p in context.pages if not p.is_closed()]
+            if pages:
+                browser_state["page"] = page = pages[-1]
+            else:
+                _close_browser_on_owner_thread()
+                page = None
+        if page is None or browser_state.get("context") is None:
+            _browser_open_on_owner_thread(PORTAL, icao)
+            page = browser_state["page"]
+    browser_state.update(active_icao=icao, active_source="croatia")
+    return discover(page, icao, source)
+
+
+def _croatia_login_status_on_owner_thread():
+    from .croatia_eaip import login_status
+    context = browser_state.get("context")
+    if context:
+        for page in reversed(context.pages):
+            if login_status(page) == "signed_in":
+                browser_state["page"] = page
+                return "signed_in"
+    return login_status(browser_state.get("page"))
 
 
 def _ead_login_status_on_owner_thread():
@@ -697,13 +733,17 @@ def home():
 @app.get("/api/status")
 def status():
     ead_login = "unknown"
+    croatia_login = "unknown"
     if browser_state.get("context") is not None:
         try:
-            ead_login = _call_browser(_ead_login_status_on_owner_thread)
+            if browser_state.get("active_source") == "croatia":
+                croatia_login = _call_browser(_croatia_login_status_on_owner_thread)
+            else:
+                ead_login = _call_browser(_ead_login_status_on_owner_thread)
         except Exception:
             pass
     return {"ollama": ollama_status(), "browser_open": browser_state["context"] is not None,
-            "ead_login": ead_login,
+            "ead_login": ead_login, "croatia_login": croatia_login,
             "model_loading": SETTINGS["ollama_keep_alive"], "chart_root": str(CHARTS)}
 
 @app.post("/api/chat")
@@ -814,6 +854,25 @@ def scan_airport(req: AirportRequest):
     ead_catalogs.pop(icao, None)
     source = source_for(icao)
     if not source: raise HTTPException(404, f"No configured official AIP source for {icao}.")
+    if source.get("adapter") == "croatia_eaip_browser":
+        try:
+            try:
+                result = _call_browser(_search_croatia_on_owner_thread, icao, source)
+            except Exception as first_error:
+                if not any(token in str(first_error).lower() for token in
+                           ("target page", "context or browser has been closed", "browser has been closed")):
+                    raise
+                stop_browser()
+                result = _call_browser(_search_croatia_on_owner_thread, icao, source)
+            if result.get("status") == "ok":
+                result["charts"] = order_chart_records(result["charts"])
+                result["_browser_context_id"] = id(browser_state.get("context"))
+                ead_catalogs[icao] = result
+            return {**{k: v for k, v in result.items() if not k.startswith("_")},
+                    "categories": SETTINGS["included_chart_categories"], "method": "croatia_eaip_browser"}
+        except Exception as e:
+            log("airport_scan_error", f"{icao}: {e}", "error")
+            raise HTTPException(502, f"Croatia Control eAIP scan failed: {e}")
     if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip"}:
         try:
             if source.get("adapter") == "nats_uk_aip":
@@ -897,20 +956,21 @@ def download_airport(req: AirportRequest):
     source = source_for(icao)
     if not source:
         raise HTTPException(404, f"No configured official AIP source for {icao}.")
-    if source.get("adapter") == "ead_basic_browser":
+    if source.get("adapter") in {"ead_basic_browser", "croatia_eaip_browser"}:
+        publisher = "Croatia Control" if source.get("adapter") == "croatia_eaip_browser" else "EAD Basic"
         catalog = ead_catalogs.get(icao)
         if not catalog or catalog.get("status") != "ok":
-            raise HTTPException(409, "Scan this airport successfully in EAD Basic before downloading charts.")
+            raise HTTPException(409, f"Scan this airport successfully in {publisher} before downloading charts.")
         context = browser_state.get("context")
         if context is None:
-            raise HTTPException(409, "The EAD browser session is closed. Scan the airport again to reopen it.")
+            raise HTTPException(409, f"The {publisher} browser session is closed. Scan the airport again to reopen it.")
         if (catalog.get("_browser_context_id") != id(context)
                 or browser_state.get("active_icao") != icao):
             ead_catalogs.pop(icao, None)
-            raise HTTPException(409, "EAD search results belong to a different browser state. Scan this airport again.")
+            raise HTTPException(409, f"{publisher} results belong to a different browser state. Scan this airport again.")
         direct = order_chart_records([chart for chart in catalog.get("charts", []) if chart.get("is_pdf") and chart.get("url")])
         if not direct:
-            raise HTTPException(409, "EAD search found no direct PDF links for the requested charts. The search results remain visible in the dedicated browser.")
+            raise HTTPException(409, f"{publisher} found no direct PDF links for the requested charts.")
         destination = CHARTS / icao
         destination.mkdir(parents=True, exist_ok=True)
         saved, updated, skipped, errors = [], [], [], []
@@ -925,7 +985,7 @@ def download_airport(req: AirportRequest):
                 if not ok:
                     raise ValueError(f"publisher returned HTTP {status_code}")
                 if not content.startswith(b"%PDF-"):
-                    raise ValueError("publisher response was not a PDF; keep the EAD session open")
+                    raise ValueError(f"publisher response was not a PDF; keep the {publisher} session open")
                 digest = hashlib.sha256(content).hexdigest()
                 if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
                     record_official_pdf(target, icao, chart, chart["url"])
