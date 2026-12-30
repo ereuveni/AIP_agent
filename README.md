@@ -16,6 +16,7 @@ Implemented:
 - Source configuration and LIMC/LEBL airport collection controls
 - ENAIRE index scanning for ADC, PDC, GMC, SID, STAR, TRAN and IAC charts, with direct PDF downloads and change detection
 - NATS UK AIP scanning for EG airports, resolving the current online edition and downloading charts from AD 2.24
+- DFS AIP IFR scanning for German ED and ET airports, resolving the currently effective issue and downloading the original chart PDFs
 - EUROCONTROL EAD Basic browser search for supported European ICAO prefixes, including LIMC
 - Download records with airport/category labels and explicit PDF effective date when readable
 - A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, while original chart PDFs remain unchanged
@@ -114,6 +115,12 @@ A chart's category may be named differently by different publishers. Adapter log
 ## Source adapter limits
 
 The agent does not automate EAD credentials or bypass its login. ENAIRE downloads are limited to direct PDFs exposed by the official index; if its structure changes, scan results report that and open the official source instead of guessing URLs. Check every chart's printed effective date when using the collection.
+
+### DFS Germany
+
+ED and ET airports use the DFS AIP IFR at https://aip.dfs.de/basicAIP/ instead of EAD Basic. No sign-in is needed. Each scan resolves the currently effective issue, opens the requested aerodrome, and collects its aerodrome, ground movement, parking, SID, STAR, transition and approach charts, including the published route description pages. Those route tables are in the combined PDF without a bookmark; only charts are bookmarked. Obstacle, terrain and vectoring charts, waypoint lists and FMS coding tables are left out. Aerodromes with only visual procedures are not in the AIP IFR.
+
+The DFS terms of use prohibit automated access without prior written approval from DFS. Use this source only if you hold that approval.
 
 ### Croatia Control
 
