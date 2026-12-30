@@ -372,8 +372,10 @@ def bookmark_group_for_chart(category: str, title: str = ""):
 
 
 def build_bundle(icao: str):
+    """Combine an airport's chart PDFs, omitting blank pages and skipping damaged files."""
     import pymupdf as fitz
     from .dfs_germany import is_route_table
+    from .pdf_bundle_safety import assemble_chart_bundle
     folder = CHARTS / icao
     order_map = {}
     with db() as c:
@@ -386,51 +388,21 @@ def build_bundle(icao: str):
     if not inputs:
         return None
     bundle = folder / f"{icao}_AIP_Charts_{datetime.now().astimezone().date().isoformat()}.pdf"
-    merged = fitz.open()
-    toc = []
-    section_levels = {}
-    subsection_levels = {}
-    page = 1
-    removed_blank_pages = 0
     titles = {name: info["title"] for name, info in order_map.items() if info["title"]}
-    for path in inputs:
-        with fitz.open(path) as source:
-            keep = []
-            for index in range(source.page_count):
-                if page_is_empty(source[index], fitz):
-                    removed_blank_pages += 1
-                else:
-                    keep.append(index)
-            if not keep:
-                continue
-            start = page
-            for index in keep:
-                merged.insert_pdf(source, from_page=index, to_page=index)
-                page += 1
-            category = order_map.get(path.name, {}).get("category", "")
-            title = titles.get(path.name, "")
-            # Route description tables stay in the PDF, but only charts are bookmarked.
-            if is_route_table(order_map.get(path.name, {}).get("source_url"), title, source[keep[0]].get_text()):
-                continue
-            section, subsection = bookmark_group_for_chart(category, title)
-            if section not in section_levels:
-                toc.append([1, section, start])
-                section_levels[section] = 1
-            if subsection:
-                subkey = (section, subsection)
-                if subkey not in subsection_levels:
-                    toc.append([2, subsection, start])
-                    subsection_levels[subkey] = 2
-                level = 3
-            else:
-                level = 2
-            toc.append([level, bookmark_title_for_chart(path, icao, titles), start])
-    merged.set_toc(toc)
-    temp = bundle.with_name(bundle.stem + ".tmp.pdf")
-    merged.save(temp, garbage=4, deflate=True)
-    merged.close()
-    temp.replace(bundle)
-    return {"path": bundle, "removed_blank_pages": removed_blank_pages, "pages": page - 1}
+
+    def is_chart(path, text):
+        # Route description tables stay in the PDF, but only charts are bookmarked.
+        return not is_route_table(order_map.get(path.name, {}).get("source_url"), titles.get(path.name, ""), text)
+
+    return assemble_chart_bundle(
+        inputs, bundle, fitz,
+        chart_metadata=order_map,
+        group_for_chart=bookmark_group_for_chart,
+        title_for_chart=lambda path: bookmark_title_for_chart(path, icao, titles),
+        page_is_blank=lambda page: page_is_empty(page, fitz),
+        should_bookmark=is_chart,
+        on_rejected=lambda item: log("bundle_input_rejected", f"{icao}: {item['filename']}: {item['error']}", "warning"),
+    )
 
 def write_manifest(icao: str, publisher_effective_date=None, bundle_info=None):
     folder = CHARTS / icao

@@ -19,7 +19,7 @@ Implemented:
 - DFS AIP IFR scanning for German ED and ET airports, resolving the currently effective issue and downloading the original chart PDFs
 - EUROCONTROL EAD Basic browser search for supported European ICAO prefixes, including LIMC
 - Download records with airport/category labels and explicit PDF effective date when readable
-- A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, while original chart PDFs remain unchanged
+- A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, damaged PDFs are skipped and noted in the activity log, and original chart PDFs remain unchanged
 - A `manifest.json` with chart source, checksum, download time and explicit per-chart effective dates for future update checks
 
 The EAD service is authenticated, so sign in in the dedicated browser. Airport scan then navigates to PAMS Light, selects the authority from the airport's ICAO prefix, searches AIP Type `Charts` / Part `AD`, enters the ICAO in **Document Heading**, pages through matching results, filters requested chart families, and downloads matching PDFs through the authenticated session. Downloads are filed under `charts/<ICAO>` and added to the combined PDF and manifest. Supported European ICAO prefixes are listed in `config/aip_sources.json`; a specific national source such as ENAIRE for LEBL takes precedence. The agent does not store credentials or bypass login. EAD Basic is for general purposes only, not operational use.
