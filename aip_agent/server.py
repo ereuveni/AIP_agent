@@ -373,11 +373,13 @@ def bookmark_group_for_chart(category: str, title: str = ""):
 
 def build_bundle(icao: str):
     import pymupdf as fitz
+    from .dfs_germany import is_route_table
     folder = CHARTS / icao
     order_map = {}
     with db() as c:
-        for row in c.execute("SELECT filename,chart_title,category,source_order FROM downloads WHERE airport_icao=?", (icao,)).fetchall():
-            order_map[row["filename"]] = {"title": row["chart_title"], "category": row["category"], "source_order": row["source_order"]}
+        for row in c.execute("SELECT filename,chart_title,category,source_order,source_url FROM downloads WHERE airport_icao=? ORDER BY id", (icao,)).fetchall():
+            order_map[row["filename"]] = {"title": row["chart_title"], "category": row["category"], "source_order": row["source_order"],
+                                         "source_url": row["source_url"]}
     inputs = sorted((p for p in folder.glob("*.pdf") if "_AIP_Charts_" not in p.name
                      and chart_belongs_to_airport(icao, p.name, order_map.get(p.name, {}).get("title", ""))),
                     key=lambda p: chart_page_order(p, order_map))
@@ -407,6 +409,9 @@ def build_bundle(icao: str):
                 page += 1
             category = order_map.get(path.name, {}).get("category", "")
             title = titles.get(path.name, "")
+            # Route description tables stay in the PDF, but only charts are bookmarked.
+            if is_route_table(order_map.get(path.name, {}).get("source_url"), title, source[keep[0]].get_text()):
+                continue
             section, subsection = bookmark_group_for_chart(category, title)
             if section not in section_levels:
                 toc.append([1, section, start])
@@ -873,11 +878,14 @@ def scan_airport(req: AirportRequest):
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
             raise HTTPException(502, f"Croatia Control eAIP scan failed: {e}")
-    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip"}:
+    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip", "dfs_germany"}:
         try:
             if source.get("adapter") == "nats_uk_aip":
                 from .nats_uk import discover
                 publisher = "NATS UK AIP"
+            elif source.get("adapter") == "dfs_germany":
+                from .dfs_germany import discover
+                publisher = "DFS AIP IFR"
             elif source.get("adapter") == "israel_eaip":
                 from .israel_eaip import discover
                 publisher = "Israel eAIP"
@@ -893,7 +901,7 @@ def scan_airport(req: AirportRequest):
             return result
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
-            publisher = {"nats_uk_aip": "NATS UK AIP", "israel_eaip": "Israel eAIP",
+            publisher = {"nats_uk_aip": "NATS UK AIP", "dfs_germany": "DFS AIP IFR", "israel_eaip": "Israel eAIP",
                          "aipaero_france": "French SIA", "enaire_public_index": "ENAIRE index"}[source.get("adapter")]
             raise HTTPException(502, f"{publisher} could not be read: {e}")
     if source.get("adapter") == "ead_basic_browser":
@@ -1010,11 +1018,13 @@ def download_airport(req: AirportRequest):
                 "blank_pages_removed": bundle_info["removed_blank_pages"] if bundle_info else 0,
                 "folder": str(destination), "bundle": str(bundle_info["path"]) if bundle_info else None,
                 "manifest": str(manifest)}
-    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip"}:
+    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip", "dfs_germany"}:
         raise HTTPException(400, "Configured source has no supported chart downloader.")
     try:
         if source.get("adapter") == "nats_uk_aip":
             from .nats_uk import discover
+        elif source.get("adapter") == "dfs_germany":
+            from .dfs_germany import discover
         elif source.get("adapter") == "israel_eaip":
             from .israel_eaip import discover
         elif source.get("adapter") == "aipaero_france":
@@ -1022,7 +1032,9 @@ def download_airport(req: AirportRequest):
         else:
             from .enaire import discover
         catalog = discover(icao, source)
-        direct = order_chart_records([c for c in catalog["charts"] if c.get("url", "").lower().split("?")[0].endswith(".pdf")])
+        direct = order_chart_records([c for c in catalog["charts"] if c.get("url", "").lower().split("?")[0].endswith(".pdf")
+                                      # DFS serves its PDFs from addresses without a .pdf suffix.
+                                      or (source.get("adapter") == "dfs_germany" and c.get("is_pdf"))])
         if not direct:
             raise HTTPException(409, "The official index listed charts, but did not expose direct PDF links. Open the source in the dedicated browser and download its chart links there.")
         destination = CHARTS / icao

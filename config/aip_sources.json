@@ -78,6 +78,17 @@
       "notes": "Resolve the current Online Version on each scan and collect chart PDFs from the requested aerodrome's AD 2.24 section."
     },
     {
+      "name": "DFS AIP Germany",
+      "country": "Germany",
+      "airports": [],
+      "airport_prefixes": ["ED", "ET"],
+      "source_url": "https://aip.dfs.de/basicAIP/",
+      "index_url": "https://aip.dfs.de/basicIFR/",
+      "adapter": "dfs_germany",
+      "method": "dynamic_public_index",
+      "notes": "Resolve the currently effective AIP IFR issue on each scan and collect the requested aerodrome's original chart PDFs. DFS terms of use require its written approval for automated access."
+    },
+    {
       "name": "ENAIRE AIP Spain",
       "country": "Spain",
       "airports": [
