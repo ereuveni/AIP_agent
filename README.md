@@ -7,7 +7,7 @@ A local Windows application scaffold for retrieving and organizing **original of
 Implemented:
 - Local web interface at `http://127.0.0.1:8765`
 - Ollama chat integration (Qwen3 14B by default)
-- On-demand model loading (`keep_alive: "0"`)
+- Model loading at agent startup and unloading when the agent closes
 - Dedicated persistent Playwright Chromium profile
 - Manual website login and persistent browser session
 - Browser download capture into `downloads/inbox`
@@ -15,9 +15,11 @@ Implemented:
 - SQLite download and activity records
 - Source configuration and LIMC/LEBL airport collection controls
 - ENAIRE index scanning for ADC, PDC, GMC, SID, STAR, TRAN and IAC charts, with direct PDF downloads and change detection
+- NATS UK AIP scanning for EG airports, resolving the current online edition and downloading charts from AD 2.24
+- DFS AIP IFR scanning for German ED and ET airports, resolving the currently effective issue and downloading the original chart PDFs
 - EUROCONTROL EAD Basic browser search for supported European ICAO prefixes, including LIMC
 - Download records with airport/category labels and explicit PDF effective date when readable
-- A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, while original chart PDFs remain unchanged
+- A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, damaged PDFs are skipped and noted in the activity log, and original chart PDFs remain unchanged
 - A `manifest.json` with chart source, checksum, download time and explicit per-chart effective dates for future update checks
 
 The EAD service is authenticated, so sign in in the dedicated browser. Airport scan then navigates to PAMS Light, selects the authority from the airport's ICAO prefix, searches AIP Type `Charts` / Part `AD`, enters the ICAO in **Document Heading**, pages through matching results, filters requested chart families, and downloads matching PDFs through the authenticated session. Downloads are filed under `charts/<ICAO>` and added to the combined PDF and manifest. Supported European ICAO prefixes are listed in `config/aip_sources.json`; a specific national source such as ENAIRE for LEBL takes precedence. The agent does not store credentials or bypass login. EAD Basic is for general purposes only, not operational use.
@@ -48,7 +50,7 @@ The first model download is several GB. The model tag is configurable in `config
 
 ## GPU-first configuration
 
-The default settings use Qwen3 14B, context 8192, one request at a time, and `keep_alive: "0"` so Ollama unloads the model after each request. Ollama normally selects the NVIDIA GPU automatically when supported.
+The default settings use Qwen3 14B and context 8192. The agent loads the model in the background at startup and keeps it loaded between requests. Close Agent unloads the model. If Ollama is offline, the agent starts the local service when the `ollama` executable is on PATH and stops that service when it closes. An already running Ollama service stays running. Ollama normally selects the NVIDIA GPU automatically when supported.
 
 Check GPU use in another terminal:
 
@@ -113,3 +115,15 @@ A chart's category may be named differently by different publishers. Adapter log
 ## Source adapter limits
 
 The agent does not automate EAD credentials or bypass its login. ENAIRE downloads are limited to direct PDFs exposed by the official index; if its structure changes, scan results report that and open the official source instead of guessing URLs. Check every chart's printed effective date when using the collection.
+
+### DFS Germany
+
+ED and ET airports use the DFS AIP IFR at https://aip.dfs.de/basicAIP/ instead of EAD Basic. No sign-in is needed. Each scan resolves the currently effective issue, opens the requested aerodrome, and collects its aerodrome, ground movement, parking, SID, STAR, transition and approach charts, including the published route description pages. Those route tables are in the combined PDF without a bookmark; only charts are bookmarked. Obstacle, terrain and vectoring charts, waypoint lists and FMS coding tables are left out. Aerodromes with only visual procedures are not in the AIP IFR.
+
+The DFS terms of use prohibit automated access without prior written approval from DFS. Use this source only if you hold that approval.
+
+### Croatia Control
+
+LD airports use Croatia Control eAIP. Search an LD ICAO code in the airport collection panel. If sign-in is required, log in manually in the dedicated agent browser using an account with eAIP access. The scan resumes when sign-in is detected. A login in your regular browser does not automatically carry over to the dedicated browser.
+
+Each scan reads the publisher's Currently Effective Issue listing, opens the requested AD 2 aerodrome page, and collects recognized chart PDFs from AD 2.24. Keep the dedicated browser open until downloads finish.

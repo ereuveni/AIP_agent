@@ -8,6 +8,8 @@ from urllib.parse import urljoin, urlsplit, unquote
 
 import requests
 
+from .ead_basic import is_ina_transition
+
 
 SIA_HOST = "sia.aviation-civile.gouv.fr"
 
@@ -53,6 +55,8 @@ def _category(stem: str):
     # DATA_* files are coding tables, not the published procedure charts.
     if re.match(r"^AD_2_[A-Z]{4}_DATA_", name):
         return None
+    if re.search(r"(?:^|_)IAC(?:_|$)", name) and is_ina_transition(name):
+        return "TRAN"
     if re.search(r"(?:^|_)INITIAL_CLIMB(?:_|$)", name):
         return "INITIAL_CLIMB"
     if re.search(r"(?:^|_)ADC(?:_|$)", name):

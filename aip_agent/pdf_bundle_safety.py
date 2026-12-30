@@ -4,6 +4,21 @@ from __future__ import annotations
 from pathlib import Path
 
 
+def _is_truncated(path, document):
+    """Tell a cut-off file from a complete one that only needed a new index.
+
+    MuPDF repairs both, but the missing pages of a cut-off file then look blank.
+    """
+    if not document.is_repaired:
+        return False
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - 2048))
+        if b"%%EOF" not in stream.read():
+            return True
+    return any(not document.xref_is_stream(xref)
+               for page in document for xref in page.get_contents())
+
+
 def verified_pdf_inputs(paths, fitz):
     """Return valid PDFs and rejected input details without modifying any input."""
     valid, rejected = [], []
@@ -13,6 +28,8 @@ def verified_pdf_inputs(paths, fitz):
             with fitz.open(path) as document:
                 if document.page_count < 1:
                     raise ValueError("PDF has no pages")
+                if _is_truncated(path, document):
+                    raise ValueError("PDF is incomplete")
                 for page in document:
                     page.get_text("text")
             valid.append(path)
@@ -40,27 +57,42 @@ def publish_verified_bundle(document, destination, fitz):
 
 
 def assemble_chart_bundle(paths, destination, fitz, *, chart_metadata=None,
-                          group_for_chart=None, title_for_chart=None):
-    """Build an atomic, bookmarked bundle without removing original pages.
+                          group_for_chart=None, title_for_chart=None,
+                          page_is_blank=None, should_bookmark=None, on_rejected=None):
+    """Build an atomic, bookmarked bundle from the usable source PDFs.
 
-    Invalid PDFs are reported and skipped. The source PDFs are never changed.
-    Returns None if no usable source exists; the existing bundle is preserved.
+    Invalid PDFs are skipped and passed to on_rejected, even when none is usable.
+    Pages for which page_is_blank(page) is true are omitted from the bundle.
+    should_bookmark(path, first_page_text) can keep a file without a bookmark.
+    The source PDFs are never changed. Returns None if there is nothing to
+    publish; the existing bundle is preserved.
     """
     valid, rejected = verified_pdf_inputs(paths, fitz)
+    if on_rejected:
+        for item in rejected:
+            on_rejected(item)
     if not valid:
         return None
     metadata = chart_metadata or {}
     merged = fitz.open()
-    toc, sections, subsections = [], set(), set()
+    toc, sections, subsections, included = [], set(), set(), []
+    removed_blank_pages = 0
     try:
         for path in valid:
             with fitz.open(path) as source:
-                if not source.page_count:
+                keep = [index for index in range(source.page_count)
+                        if not (page_is_blank and page_is_blank(source[index]))]
+                removed_blank_pages += source.page_count - len(keep)
+                if not keep:
                     continue
                 start = merged.page_count + 1
-                merged.insert_pdf(source)
+                for index in keep:
+                    merged.insert_pdf(source, from_page=index, to_page=index)
+                included.append(path.name)
+                if should_bookmark and not should_bookmark(path, source[keep[0]].get_text("text")):
+                    continue
                 info = metadata.get(path.name, {})
-                category, title = info.get("category", ""), info.get("title", "")
+                category, title = info.get("category") or "", info.get("title") or ""
                 section, subsection = (group_for_chart(category, title)
                                        if group_for_chart else ("Charts", None))
                 if section not in sections:
@@ -81,7 +113,7 @@ def assemble_chart_bundle(paths, destination, fitz, *, chart_metadata=None,
         merged.set_toc(toc)
         publish_verified_bundle(merged, destination, fitz)
         return {"path": Path(destination), "pages": merged.page_count,
-                "removed_blank_pages": 0, "rejected_inputs": rejected,
-                "included_files": [path.name for path in valid]}
+                "removed_blank_pages": removed_blank_pages, "rejected_inputs": rejected,
+                "included_files": included}
     finally:
         merged.close()

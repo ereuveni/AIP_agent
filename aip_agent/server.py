@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json, os, re, sqlite3, threading, time, hashlib
 import shutil
+import subprocess
 import queue
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
@@ -20,16 +21,69 @@ DOWNLOADS = ROOT / SETTINGS["download_directory"]
 CHARTS = ROOT / SETTINGS["chart_directory"]
 PROFILE = ROOT / SETTINGS["browser_profile"]
 SOURCE_FILE = ROOT / "config" / "aip_sources.json"
+ollama_process = None
+ollama_loader = None
+agent_server = None
+
+
+def load_ollama_model():
+    """Start a local Ollama service if needed, then load the configured model."""
+    global ollama_process
+    url = SETTINGS["ollama_url"].rstrip("/")
+    if not ollama_status()["online"]:
+        if not re.match(r"^http://(?:127\.0\.0\.1|localhost)(?::\d+)?$", url, re.I):
+            return
+        executable = shutil.which("ollama")
+        if not executable:
+            return
+        try:
+            ollama_process = subprocess.Popen(
+                [executable, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for _ in range(60):
+                if ollama_status()["online"]:
+                    break
+                if ollama_process.poll() is not None:
+                    return
+                time.sleep(0.5)
+        except OSError:
+            return
+    try:
+        requests.post(url + "/api/generate", json={
+            "model": SETTINGS["ollama_model"], "stream": False,
+            "keep_alive": SETTINGS.get("ollama_keep_alive", -1),
+            "options": {"num_ctx": int(SETTINGS.get("ollama_num_ctx", 8192))},
+        }, timeout=300).raise_for_status()
+    except requests.RequestException:
+        pass
+
+
+def unload_ollama_model():
+    """Release the agent's model and stop only the service we started."""
+    try:
+        requests.post(SETTINGS["ollama_url"].rstrip("/") + "/api/generate", json={
+            "model": SETTINGS["ollama_model"], "keep_alive": 0, "stream": False,
+        }, timeout=15).raise_for_status()
+    except requests.RequestException:
+        pass
+    if ollama_process is not None and ollama_process.poll() is None:
+        ollama_process.terminate()
 for p in (DOWNLOADS, CHARTS, PROFILE, ROOT / "logs", ROOT / "data"):
     (ROOT / p).mkdir(parents=True, exist_ok=True) if not p.is_absolute() else p.mkdir(parents=True, exist_ok=True)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global ollama_loader
     init_db()
+    ollama_loader = threading.Thread(target=load_ollama_model, name="AIP-Ollama-Load", daemon=True)
+    ollama_loader.start()
     try:
         yield
     finally:
         stop_browser()
+        if ollama_loader is not None:
+            ollama_loader.join(timeout=330)
+        unload_ollama_model()
 
 app = FastAPI(title="European AIP Chart Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
 browser_lock = threading.Lock()
@@ -170,17 +224,23 @@ def page_is_empty(page, fitz):
 def chart_group_order(category: str, title: str = ""):
     """Global AIP chart sequence, with departure and arrival transitions separated."""
     category = (category or "").upper()
+    from .ead_basic import is_ina_transition
+    if category == "IAC" and is_ina_transition(title):
+        return (7, 0)
+    # Previously collected initial approach charts may be stored as IAC.
+    if category == "IAC" and re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", title or "", re.I):
+        return (7, 0)
     ranks = {"ADC": 0, "PARKING": 1, "PDC": 1, "GMC": 2,
-             "INITIAL_CLIMB": 3, "SID": 4, "TRAN": 5, "STAR": 7, "IAC": 8}
+             "INITIAL_CLIMB": 3, "SID": 4, "TRAN": 5, "STAR": 6, "IAC": 8}
     if category == "TRAN":
         upper = (title or "").upper()
         if re.search(r"\b(?:ARR(?:IVAL)?|STAR)\b", upper):
-            return (6, 0)
+            return (7, 0)
         if re.search(r"\b(?:DEP(?:ARTURE)?|SID)\b", upper):
             return (5, 0)
         if re.search(r"\b(?:ENROUTE|EN-ROUTE|TO ENR|TO ENROUTE)\b", upper):
             return (5, 0)
-        return (6, 0)  # Unspecified transitions are usually approach transitions.
+        return (7, 0)  # Unspecified transitions are usually approach transitions.
     return (ranks.get(category, 8), 0)
 
 
@@ -272,6 +332,11 @@ def bookmark_group_for_chart(category: str, title: str = ""):
     """Return the section and optional subsection for a chart bookmark."""
     category = (category or "").upper()
     upper = (title or "").upper()
+    from .ead_basic import is_ina_transition
+    if category in {"IAC", "TRAN"} and is_ina_transition(title):
+        return "Approach Transitions", None
+    if category in {"IAC", "TRAN"} and re.search(r"\bINITIAL[\s_-]+APPROACH[\s_-]+(?:PROCEDURES?|CHARTS?)\b", upper):
+        return "Approach Transitions", None
     if category == "ADC":
         return "Aerodrome Charts", None
     if category in {"PARKING", "PDC"}:
@@ -307,44 +372,37 @@ def bookmark_group_for_chart(category: str, title: str = ""):
 
 
 def build_bundle(icao: str):
-    """Assemble verified publisher PDFs without removing any source pages."""
+    """Combine an airport's chart PDFs, omitting blank pages and skipping damaged files."""
     import pymupdf as fitz
+    from .dfs_germany import is_route_table
     from .pdf_bundle_safety import assemble_chart_bundle
-
     folder = CHARTS / icao
     order_map = {}
     with db() as c:
-        rows = c.execute(
-            "SELECT filename,chart_title,category,source_order FROM downloads WHERE airport_icao=?",
-            (icao,),
-        ).fetchall()
-        for row in rows:
-            order_map[row["filename"]] = {
-                "title": row["chart_title"],
-                "category": row["category"],
-                "source_order": row["source_order"],
-            }
-    inputs = sorted(
-        (p for p in folder.glob("*.pdf")
-         if "_AIP_Charts_" not in p.name
-         and chart_belongs_to_airport(
-             icao, p.name, order_map.get(p.name, {}).get("title", ""))),
-        key=lambda p: chart_page_order(p, order_map),
-    )
+        for row in c.execute("SELECT filename,chart_title,category,source_order,source_url FROM downloads WHERE airport_icao=? ORDER BY id", (icao,)).fetchall():
+            order_map[row["filename"]] = {"title": row["chart_title"], "category": row["category"], "source_order": row["source_order"],
+                                         "source_url": row["source_url"]}
+    inputs = sorted((p for p in folder.glob("*.pdf") if "_AIP_Charts_" not in p.name
+                     and chart_belongs_to_airport(icao, p.name, order_map.get(p.name, {}).get("title", ""))),
+                    key=lambda p: chart_page_order(p, order_map))
     if not inputs:
         return None
     bundle = folder / f"{icao}_AIP_Charts_{datetime.now().astimezone().date().isoformat()}.pdf"
     titles = {name: info["title"] for name, info in order_map.items() if info["title"]}
-    result = assemble_chart_bundle(
+
+    def is_chart(path, text):
+        # Route description tables stay in the PDF, but only charts are bookmarked.
+        return not is_route_table(order_map.get(path.name, {}).get("source_url"), titles.get(path.name, ""), text)
+
+    return assemble_chart_bundle(
         inputs, bundle, fitz,
         chart_metadata=order_map,
         group_for_chart=bookmark_group_for_chart,
         title_for_chart=lambda path: bookmark_title_for_chart(path, icao, titles),
+        page_is_blank=lambda page: page_is_empty(page, fitz),
+        should_bookmark=is_chart,
+        on_rejected=lambda item: log("bundle_input_rejected", f"{icao}: {item['filename']}: {item['error']}", "warning"),
     )
-    if result and result.get("rejected_inputs"):
-        for rejected in result["rejected_inputs"]:
-            log("bundle_input_rejected", f"{icao}: {rejected['filename']}: {rejected['error']}", "warning")
-    return result
 
 def write_manifest(icao: str, publisher_effective_date=None, bundle_info=None):
     folder = CHARTS / icao
@@ -485,13 +543,49 @@ def browser_open(url: str, icao: Optional[str] = None):
 
 def _search_ead_on_owner_thread(icao, categories):
     from .ead_basic import search_charts
+    previous_source = browser_state.get("active_source")
+    browser_state["active_source"] = "ead"
     browser_state["active_icao"] = icao
     context = browser_state.get("context")
     page = browser_state.get("page")
     if context is None or page is None or page.is_closed():
         _browser_open_on_owner_thread("https://<scrubbed-url-domain>/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
         page = browser_state.get("page")
+    if previous_source == "croatia" and page is not None:
+        sources = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))["sources"]
+        ead = next(s for s in sources if s.get("adapter") == "ead_basic_browser")
+        page.goto(ead["index_url"], wait_until="domcontentloaded", timeout=60000)
     return search_charts(page, icao, categories)
+
+
+def _search_croatia_on_owner_thread(icao, source):
+    from .croatia_eaip import discover, PORTAL
+    context = browser_state.get("context")
+    page = browser_state.get("page")
+    if context is None or page is None or page.is_closed():
+        if context is not None and page is not None and page.is_closed():
+            pages = [p for p in context.pages if not p.is_closed()]
+            if pages:
+                browser_state["page"] = page = pages[-1]
+            else:
+                _close_browser_on_owner_thread()
+                page = None
+        if page is None or browser_state.get("context") is None:
+            _browser_open_on_owner_thread(PORTAL, icao)
+            page = browser_state["page"]
+    browser_state.update(active_icao=icao, active_source="croatia")
+    return discover(page, icao, source)
+
+
+def _croatia_login_status_on_owner_thread():
+    from .croatia_eaip import login_status
+    context = browser_state.get("context")
+    if context:
+        for page in reversed(context.pages):
+            if login_status(page) == "signed_in":
+                browser_state["page"] = page
+                return "signed_in"
+    return login_status(browser_state.get("page"))
 
 
 def _ead_login_status_on_owner_thread():
@@ -575,6 +669,10 @@ def source_for(icao: str):
         return exact
     if icao in source_overrides:
         return source_overrides[icao]
+    prefix_source = next((s for s in sources if s.get("adapter") != "ead_basic_browser" and
+                          icao[:2] in s.get("airport_prefixes", [])), None)
+    if prefix_source:
+        return prefix_source
     return next((s for s in sources if s.get("adapter") == "ead_basic_browser" and
                  icao[:2] in s.get("airport_prefixes", [])), None)
 
@@ -612,13 +710,17 @@ def home():
 @app.get("/api/status")
 def status():
     ead_login = "unknown"
+    croatia_login = "unknown"
     if browser_state.get("context") is not None:
         try:
-            ead_login = _call_browser(_ead_login_status_on_owner_thread)
+            if browser_state.get("active_source") == "croatia":
+                croatia_login = _call_browser(_croatia_login_status_on_owner_thread)
+            else:
+                ead_login = _call_browser(_ead_login_status_on_owner_thread)
         except Exception:
             pass
     return {"ollama": ollama_status(), "browser_open": browser_state["context"] is not None,
-            "ead_login": ead_login,
+            "ead_login": ead_login, "croatia_login": croatia_login,
             "model_loading": SETTINGS["ollama_keep_alive"], "chart_root": str(CHARTS)}
 
 @app.post("/api/chat")
@@ -680,10 +782,16 @@ def close_site():
 @app.post("/api/shutdown")
 def shutdown_agent():
     """Stop the local server so the waiting start.bat process can exit."""
-    stop_browser()
     def stop_process():
         time.sleep(0.5)
-        os._exit(0)
+        if agent_server is not None:
+            agent_server.should_exit = True
+        else:
+            stop_browser()
+            if ollama_loader is not None:
+                ollama_loader.join(timeout=330)
+            unload_ollama_model()
+            os._exit(0)
     threading.Thread(target=stop_process, name="AIP-Shutdown", daemon=True).start()
     return {"status": "shutting_down"}
 
@@ -723,9 +831,34 @@ def scan_airport(req: AirportRequest):
     ead_catalogs.pop(icao, None)
     source = source_for(icao)
     if not source: raise HTTPException(404, f"No configured official AIP source for {icao}.")
-    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france"}:
+    if source.get("adapter") == "croatia_eaip_browser":
         try:
-            if source.get("adapter") == "israel_eaip":
+            try:
+                result = _call_browser(_search_croatia_on_owner_thread, icao, source)
+            except Exception as first_error:
+                if not any(token in str(first_error).lower() for token in
+                           ("target page", "context or browser has been closed", "browser has been closed")):
+                    raise
+                stop_browser()
+                result = _call_browser(_search_croatia_on_owner_thread, icao, source)
+            if result.get("status") == "ok":
+                result["charts"] = order_chart_records(result["charts"])
+                result["_browser_context_id"] = id(browser_state.get("context"))
+                ead_catalogs[icao] = result
+            return {**{k: v for k, v in result.items() if not k.startswith("_")},
+                    "categories": SETTINGS["included_chart_categories"], "method": "croatia_eaip_browser"}
+        except Exception as e:
+            log("airport_scan_error", f"{icao}: {e}", "error")
+            raise HTTPException(502, f"Croatia Control eAIP scan failed: {e}")
+    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip", "dfs_germany"}:
+        try:
+            if source.get("adapter") == "nats_uk_aip":
+                from .nats_uk import discover
+                publisher = "NATS UK AIP"
+            elif source.get("adapter") == "dfs_germany":
+                from .dfs_germany import discover
+                publisher = "DFS AIP IFR"
+            elif source.get("adapter") == "israel_eaip":
                 from .israel_eaip import discover
                 publisher = "Israel eAIP"
             elif source.get("adapter") == "aipaero_france":
@@ -740,7 +873,8 @@ def scan_airport(req: AirportRequest):
             return result
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
-            publisher = "Israel eAIP" if source.get("adapter") == "israel_eaip" else "ENAIRE index"
+            publisher = {"nats_uk_aip": "NATS UK AIP", "dfs_germany": "DFS AIP IFR", "israel_eaip": "Israel eAIP",
+                         "aipaero_france": "French SIA", "enaire_public_index": "ENAIRE index"}[source.get("adapter")]
             raise HTTPException(502, f"{publisher} could not be read: {e}")
     if source.get("adapter") == "ead_basic_browser":
         try:
@@ -802,20 +936,21 @@ def download_airport(req: AirportRequest):
     source = source_for(icao)
     if not source:
         raise HTTPException(404, f"No configured official AIP source for {icao}.")
-    if source.get("adapter") == "ead_basic_browser":
+    if source.get("adapter") in {"ead_basic_browser", "croatia_eaip_browser"}:
+        publisher = "Croatia Control" if source.get("adapter") == "croatia_eaip_browser" else "EAD Basic"
         catalog = ead_catalogs.get(icao)
         if not catalog or catalog.get("status") != "ok":
-            raise HTTPException(409, "Scan this airport successfully in EAD Basic before downloading charts.")
+            raise HTTPException(409, f"Scan this airport successfully in {publisher} before downloading charts.")
         context = browser_state.get("context")
         if context is None:
-            raise HTTPException(409, "The EAD browser session is closed. Scan the airport again to reopen it.")
+            raise HTTPException(409, f"The {publisher} browser session is closed. Scan the airport again to reopen it.")
         if (catalog.get("_browser_context_id") != id(context)
                 or browser_state.get("active_icao") != icao):
             ead_catalogs.pop(icao, None)
-            raise HTTPException(409, "EAD search results belong to a different browser state. Scan this airport again.")
+            raise HTTPException(409, f"{publisher} results belong to a different browser state. Scan this airport again.")
         direct = order_chart_records([chart for chart in catalog.get("charts", []) if chart.get("is_pdf") and chart.get("url")])
         if not direct:
-            raise HTTPException(409, "EAD search found no direct PDF links for the requested charts. The search results remain visible in the dedicated browser.")
+            raise HTTPException(409, f"{publisher} found no direct PDF links for the requested charts.")
         destination = CHARTS / icao
         destination.mkdir(parents=True, exist_ok=True)
         saved, updated, skipped, errors = [], [], [], []
@@ -830,7 +965,7 @@ def download_airport(req: AirportRequest):
                 if not ok:
                     raise ValueError(f"publisher returned HTTP {status_code}")
                 if not content.startswith(b"%PDF-"):
-                    raise ValueError("publisher response was not a PDF; keep the EAD session open")
+                    raise ValueError(f"publisher response was not a PDF; keep the {publisher} session open")
                 digest = hashlib.sha256(content).hexdigest()
                 if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
                     record_official_pdf(target, icao, chart, chart["url"])
@@ -855,17 +990,23 @@ def download_airport(req: AirportRequest):
                 "blank_pages_removed": bundle_info["removed_blank_pages"] if bundle_info else 0,
                 "folder": str(destination), "bundle": str(bundle_info["path"]) if bundle_info else None,
                 "manifest": str(manifest)}
-    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france"}:
+    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip", "dfs_germany"}:
         raise HTTPException(400, "Configured source has no supported chart downloader.")
     try:
-        if source.get("adapter") == "israel_eaip":
+        if source.get("adapter") == "nats_uk_aip":
+            from .nats_uk import discover
+        elif source.get("adapter") == "dfs_germany":
+            from .dfs_germany import discover
+        elif source.get("adapter") == "israel_eaip":
             from .israel_eaip import discover
         elif source.get("adapter") == "aipaero_france":
             from .france_aipaero import discover
         else:
             from .enaire import discover
         catalog = discover(icao, source)
-        direct = order_chart_records([c for c in catalog["charts"] if c.get("url", "").lower().split("?")[0].endswith(".pdf")])
+        direct = order_chart_records([c for c in catalog["charts"] if c.get("url", "").lower().split("?")[0].endswith(".pdf")
+                                      # DFS serves its PDFs from addresses without a .pdf suffix.
+                                      or (source.get("adapter") == "dfs_germany" and c.get("is_pdf"))])
         if not direct:
             raise HTTPException(409, "The official index listed charts, but did not expose direct PDF links. Open the source in the dedicated browser and download its chart links there.")
         destination = CHARTS / icao
@@ -912,4 +1053,6 @@ def download_airport(req: AirportRequest):
         raise HTTPException(502, f"Download failed: {e}")
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=SETTINGS["app_host"], port=SETTINGS["app_port"], log_level="warning")
+    agent_server = uvicorn.Server(uvicorn.Config(
+        app, host=SETTINGS["app_host"], port=SETTINGS["app_port"], log_level="warning"))
+    agent_server.run()

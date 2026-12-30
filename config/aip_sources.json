@@ -13,7 +13,6 @@
         "ED",
         "EE",
         "EF",
-        "EG",
         "EH",
         "EI",
         "EK",
@@ -26,7 +25,6 @@
         "LA",
         "LB",
         "LC",
-        "LD",
         "LE",
         "LF",
         "LG",
@@ -56,6 +54,39 @@
       "adapter": "ead_basic_browser",
       "method": "browser_assisted",
       "notes": "Free registered EAD Basic account. The agent uses the dedicated authenticated browser to open PAMS Light, set the country from the ICAO prefix, search AIP Type=Charts and Part=AD by airport ICAO, filter requested chart families, and download matching PDF results. European ICAO prefixes are listed in airport_prefixes; airport-specific official sources override this fallback. EAD Basic is for general purposes and not operational use."
+    },
+    {
+      "name": "Croatia Control eAIP",
+      "country": "Croatia",
+      "airports": [],
+      "airport_prefixes": ["LD"],
+      "source_url": "https://aim.crocontrol.hr/#/",
+      "index_url": "https://aim.crocontrol.hr/rest/aim_shop/api/products/2457601/explore/start.html",
+      "adapter": "croatia_eaip_browser",
+      "method": "browser_assisted",
+      "notes": "Sign in manually in the dedicated browser with access to the Croatia Control eAIP. Each scan resolves the currently effective issue and reads the requested aerodrome's chart links."
+    },
+    {
+      "name": "NATS UK AIP",
+      "country": "United Kingdom",
+      "airports": [],
+      "airport_prefixes": ["EG"],
+      "source_url": "https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/AIP/",
+      "index_url": "https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/AIP/",
+      "adapter": "nats_uk_aip",
+      "method": "dynamic_public_index",
+      "notes": "Resolve the current Online Version on each scan and collect chart PDFs from the requested aerodrome's AD 2.24 section."
+    },
+    {
+      "name": "DFS AIP Germany",
+      "country": "Germany",
+      "airports": [],
+      "airport_prefixes": ["ED", "ET"],
+      "source_url": "https://aip.dfs.de/basicAIP/",
+      "index_url": "https://aip.dfs.de/basicIFR/",
+      "adapter": "dfs_germany",
+      "method": "dynamic_public_index",
+      "notes": "Resolve the currently effective AIP IFR issue on each scan and collect the requested aerodrome's original chart PDFs. DFS terms of use require its written approval for automated access."
     },
     {
       "name": "ENAIRE AIP Spain",

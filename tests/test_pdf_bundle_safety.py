@@ -26,6 +26,26 @@ class BundleSafetyTests(unittest.TestCase):
             self.assertEqual(rejected[0]["filename"], "bad.pdf")
             self.assertEqual(bad.read_bytes(), b"not a pdf")
 
+    def test_truncated_pdf_is_rejected_but_bad_index_is_accepted(self):
+        with fitz.open() as doc:
+            for number in range(4):
+                page = doc.new_page()
+                for line in range(60):
+                    page.insert_text((50, 50 + line * 10), f"Page {number} line {line}")
+            data = doc.tobytes()
+        with tempfile.TemporaryDirectory() as folder:
+            cut = [Path(folder) / f"cut{percent}.pdf" for percent in (30, 60, 90)]
+            for path, percent in zip(cut, (30, 60, 90)):
+                path.write_bytes(data[:len(data) * percent // 100])
+            bad_index = Path(folder) / "bad_index.pdf"
+            start = data.rindex(b"startxref")
+            bad_index.write_bytes(data[:start] + b"startxref\n7\n%%EOF\n")
+            with fitz.open(bad_index) as check:
+                self.assertTrue(check.is_repaired)
+            valid, rejected = verified_pdf_inputs([*cut, bad_index], fitz)
+            self.assertEqual(valid, [bad_index])
+            self.assertEqual([item["filename"] for item in rejected], [path.name for path in cut])
+
     def test_empty_bundle_never_overwrites_existing_output(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "bundle.pdf"
