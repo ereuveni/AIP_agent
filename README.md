@@ -114,3 +114,9 @@ A chart's category may be named differently by different publishers. Adapter log
 ## Source adapter limits
 
 The agent does not automate EAD credentials or bypass its login. ENAIRE downloads are limited to direct PDFs exposed by the official index; if its structure changes, scan results report that and open the official source instead of guessing URLs. Check every chart's printed effective date when using the collection.
+
+### Croatia Control
+
+LD airports use Croatia Control eAIP. Search an LD ICAO code in the airport collection panel. If sign-in is required, log in manually in the dedicated agent browser using an account with eAIP access. The scan resumes when sign-in is detected. A login in your regular browser does not automatically carry over to the dedicated browser.
+
+Each scan reads the publisher's Currently Effective Issue listing, opens the requested AD 2 aerodrome page, and collects recognized chart PDFs from AD 2.24. Keep the dedicated browser open until downloads finish.
