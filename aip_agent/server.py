@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, os, re, sqlite3, threading, time, hashlib
+import importlib, json, os, re, sqlite3, threading, time, hashlib
 import shutil
 import subprocess
 import queue
@@ -21,6 +21,17 @@ DOWNLOADS = ROOT / SETTINGS["download_directory"]
 CHARTS = ROOT / SETTINGS["chart_directory"]
 PROFILE = ROOT / SETTINGS["browser_profile"]
 SOURCE_FILE = ROOT / "config" / "aip_sources.json"
+# Sources the user added from a link. Kept apart so that updating the app never conflicts with them.
+LOCAL_SOURCE_FILE = ROOT / "config" / "aip_sources.local.json"
+# Adapters that read a public site directly: module name and publisher name.
+PUBLIC_ADAPTERS = {
+    "enaire_public_index": ("enaire", "ENAIRE index"),
+    "israel_eaip": ("israel_eaip", "Israel eAIP"),
+    "aipaero_france": ("france_aipaero", "AIP:Aero France / French SIA"),
+    "nats_uk_aip": ("nats_uk", "NATS UK AIP"),
+    "dfs_germany": ("dfs_germany", "DFS AIP IFR"),
+    "link_source": ("link_source", None),
+}
 ollama_process = None
 ollama_loader = None
 agent_server = None
@@ -92,6 +103,35 @@ browser_commands = None
 browser_thread = None
 ead_catalogs = {}
 source_overrides = {}
+source_proposals = {}
+local_sources_lock = threading.Lock()
+
+
+def local_sources():
+    if not LOCAL_SOURCE_FILE.exists():
+        return []
+    return json.loads(LOCAL_SOURCE_FILE.read_text(encoding="utf-8")).get("sources", [])
+
+
+def save_local_sources(items):
+    part = LOCAL_SOURCE_FILE.with_suffix(".part")
+    part.write_text(json.dumps({"sources": items}, indent=2, ensure_ascii=False), encoding="utf-8")
+    part.replace(LOCAL_SOURCE_FILE)
+
+
+def load_sources():
+    """All sources; the ones the user added come first, so they win for a shared prefix."""
+    return local_sources() + json.loads(SOURCE_FILE.read_text(encoding="utf-8")).get("sources", [])
+
+
+def public_adapter(source):
+    """Return the discover function and publisher name of a public source, or None."""
+    entry = PUBLIC_ADAPTERS.get(source.get("adapter"))
+    if not entry:
+        return None
+    module = importlib.import_module(f".{entry[0]}", __package__ or "aip_agent")
+    return module.discover, entry[1] or source.get("name") or "Publisher"
+
 
 def db():
     conn = sqlite3.connect(DB_PATH)
@@ -552,7 +592,7 @@ def _search_ead_on_owner_thread(icao, categories):
         _browser_open_on_owner_thread("https://<scrubbed-url-domain>/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
         page = browser_state.get("page")
     if previous_source == "croatia" and page is not None:
-        sources = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))["sources"]
+        sources = load_sources()
         ead = next(s for s in sources if s.get("adapter") == "ead_basic_browser")
         page.goto(ead["index_url"], wait_until="domcontentloaded", timeout=60000)
     return search_charts(page, icao, categories)
@@ -661,9 +701,15 @@ class OpenRequest(BaseModel):
 class AirportRequest(BaseModel):
     icao: str
 
+class SourceLinkRequest(BaseModel):
+    url: str
+
+class AddSourceRequest(BaseModel):
+    url: str
+    terms_confirmed: bool = False
+
 def source_for(icao: str):
-    cfg = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))
-    sources = cfg.get("sources", [])
+    sources = load_sources()
     exact = next((s for s in sources if icao in s.get("airports", [])), None)
     if exact:
         return exact
@@ -677,8 +723,7 @@ def source_for(icao: str):
                  icao[:2] in s.get("airport_prefixes", [])), None)
 
 def airport_sources():
-    cfg = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))
-    return {icao: src for src in cfg.get("sources", []) for icao in src.get("airports", [])}
+    return {icao: src for src in load_sources() for icao in src.get("airports", [])}
 
 def record_official_pdf(path: Path, icao: str, chart: dict, url: str):
     import pymupdf as fitz
@@ -727,6 +772,11 @@ def status():
 def chat(req: ChatRequest):
     msg = req.message.strip()
     if not msg: raise HTTPException(400, "Message is empty.")
+    link = re.search(r"https?://[^\s<>\"']+", msg, re.I)
+    if link:
+        # A link is a request to learn a source. Fixed rules do this, not the language model.
+        study = study_link(link[0].rstrip(".,;:!?)"))
+        return {"answer": study["message"], "model": None, "source_study": study}
     system = """You are the planning assistant for a European AIP chart retrieval application.
 You do NOT generate, edit, reconstruct, interpret for operational use, or certify aeronautical charts.
 Your scope is retrieving and organizing ORIGINAL documents from verified OFFICIAL AIP publishers.
@@ -735,6 +785,7 @@ Excluded: VAC, en-route charts, and ATC charts.
 EUROCONTROL EAD Basic is configured as a reusable browser search adapter for supported European ICAO prefixes.
 After sign-in, the Airport chart collection controls open PAMS Light, set AIP Type=Charts and Part=AD, search by
 airport ICAO, filter requested chart families, and download matching PDFs. LEBL uses ENAIRE's public AIP index.
+A user can add another official AIP site by pasting its link in this chat; the application then studies the site itself.
 When EAD returns no chart links for a French LF airport, the agent falls back to AIP:Aero's index and downloads
 only chart PDFs linked from the official French SIA publisher; report the AIRAC date and source.
 Never claim a chart was downloaded,
@@ -809,8 +860,63 @@ def activity():
 
 @app.get("/api/sources")
 def sources():
-    data = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))
-    return {"configured_sources": len(data.get("sources", [])), "sources": data.get("sources", [])}
+    added = {s.get("source_url") for s in local_sources()}
+    items = [{**s, "added_from_link": s.get("source_url") in added} for s in load_sources()]
+    return {"configured_sources": len(items), "sources": items}
+
+
+def study_link(url: str):
+    """Study a publisher link and keep the proposal until the user confirms it."""
+    from .link_source import inspect
+    try:
+        result = inspect(url)
+    except requests.exceptions.SSLError:
+        raise HTTPException(502, "The site's security certificate could not be verified, so it was not read.")
+    except requests.RequestException as e:
+        log("source_study_error", f"{url}: {e}", "error")
+        raise HTTPException(502, f"The site could not be read: {e}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if result["status"] == "ready":
+        source_proposals[result["url"]] = result["source"]
+        prefixes = set(result["source"]["airport_prefixes"])
+        result["replaces"] = sorted({s["name"] for s in load_sources()
+                                     if prefixes & set(s.get("airport_prefixes", []))})
+    log("source_study", f"{result['url']}: {result['status']} - {result['message']}",
+        "success" if result["status"] == "ready" else "warning")
+    return result
+
+
+@app.post("/api/sources/study")
+def study_source(req: SourceLinkRequest):
+    return study_link(req.url)
+
+
+@app.post("/api/sources/add")
+def add_source(req: AddSourceRequest):
+    source = source_proposals.get(req.url)
+    if not source:
+        raise HTTPException(409, "Study this link first, then add it.")
+    if not req.terms_confirmed:
+        raise HTTPException(400, "Confirm that the publisher's terms allow you to download its charts automatically.")
+    added = {**source, "added_at": datetime.now(timezone.utc).isoformat(), "terms_confirmed_by_user": True}
+    with local_sources_lock:
+        save_local_sources([added] + [s for s in local_sources() if s.get("source_url") != req.url])
+    source_proposals.pop(req.url, None)
+    log("source_added", f"{added['name']}: {', '.join(added['airport_prefixes'])}", "success")
+    return {"added": added}
+
+
+@app.post("/api/sources/remove")
+def remove_source(req: SourceLinkRequest):
+    with local_sources_lock:
+        items = local_sources()
+        kept = [s for s in items if s.get("source_url") != req.url]
+        if len(kept) == len(items):
+            raise HTTPException(404, "Only sources added from a link can be removed here.")
+        save_local_sources(kept)
+    log("source_removed", req.url, "success")
+    return {"removed": req.url}
 
 @app.get("/api/airports")
 def airports():
@@ -819,7 +925,7 @@ def airports():
         result.append({"icao": icao, "country": source.get("country"), "source_name": source.get("name"),
                        "source_url": source.get("index_url"), "method": source.get("method"),
                        "categories": SETTINGS["included_chart_categories"]})
-    sources = json.loads(SOURCE_FILE.read_text(encoding="utf-8")).get("sources", [])
+    sources = load_sources()
     prefixes = next((s.get("airport_prefixes", []) for s in sources if s.get("adapter") == "ead_basic_browser"), [])
     return {"airports": result, "ead_supported_prefixes": prefixes}
 
@@ -850,31 +956,16 @@ def scan_airport(req: AirportRequest):
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
             raise HTTPException(502, f"Croatia Control eAIP scan failed: {e}")
-    if source.get("adapter") in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip", "dfs_germany"}:
+    adapter = public_adapter(source)
+    if adapter:
+        discover, publisher = adapter
         try:
-            if source.get("adapter") == "nats_uk_aip":
-                from .nats_uk import discover
-                publisher = "NATS UK AIP"
-            elif source.get("adapter") == "dfs_germany":
-                from .dfs_germany import discover
-                publisher = "DFS AIP IFR"
-            elif source.get("adapter") == "israel_eaip":
-                from .israel_eaip import discover
-                publisher = "Israel eAIP"
-            elif source.get("adapter") == "aipaero_france":
-                from .france_aipaero import discover
-                publisher = "AIP:Aero France / French SIA"
-            else:
-                from .enaire import discover
-                publisher = "ENAIRE"
             result = discover(icao, source)
             result["charts"] = order_chart_records(result.get("charts", []))
             log("airport_scan", f"{icao} via {publisher}: discovered {result['discovered']} charts; direct links {result['downloadable']}", "success")
             return result
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
-            publisher = {"nats_uk_aip": "NATS UK AIP", "dfs_germany": "DFS AIP IFR", "israel_eaip": "Israel eAIP",
-                         "aipaero_france": "French SIA", "enaire_public_index": "ENAIRE index"}[source.get("adapter")]
             raise HTTPException(502, f"{publisher} could not be read: {e}")
     if source.get("adapter") == "ead_basic_browser":
         try:
@@ -894,8 +985,7 @@ def scan_airport(req: AirportRequest):
             if active_page is not None:
                 browser_state["page"] = active_page
             if not result.get("charts") and result.get("status") not in {"partial_results", "filter_not_applied"} and icao.startswith("LF"):
-                cfg = json.loads(SOURCE_FILE.read_text(encoding="utf-8"))
-                france = next((s for s in cfg.get("sources", []) if s.get("adapter") == "aipaero_france"), None)
+                france = next((s for s in load_sources() if s.get("adapter") == "aipaero_france"), None)
                 if france:
                     try:
                         from .france_aipaero import discover
@@ -990,19 +1080,11 @@ def download_airport(req: AirportRequest):
                 "blank_pages_removed": bundle_info["removed_blank_pages"] if bundle_info else 0,
                 "folder": str(destination), "bundle": str(bundle_info["path"]) if bundle_info else None,
                 "manifest": str(manifest)}
-    if source.get("adapter") not in {"enaire_public_index", "israel_eaip", "aipaero_france", "nats_uk_aip", "dfs_germany"}:
+    adapter = public_adapter(source)
+    if not adapter:
         raise HTTPException(400, "Configured source has no supported chart downloader.")
     try:
-        if source.get("adapter") == "nats_uk_aip":
-            from .nats_uk import discover
-        elif source.get("adapter") == "dfs_germany":
-            from .dfs_germany import discover
-        elif source.get("adapter") == "israel_eaip":
-            from .israel_eaip import discover
-        elif source.get("adapter") == "aipaero_france":
-            from .france_aipaero import discover
-        else:
-            from .enaire import discover
+        discover, _ = adapter
         catalog = discover(icao, source)
         direct = order_chart_records([c for c in catalog["charts"] if c.get("url", "").lower().split("?")[0].endswith(".pdf")
                                       # DFS serves its PDFs from addresses without a .pdf suffix.

@@ -1,0 +1,176 @@
+import json
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+import pymupdf
+import requests
+
+from aip_agent import link_source as ls
+
+SITE = "https://aip.example.org"
+
+
+def pdf(*lines, links=()):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for index, text in enumerate(lines):
+        page.insert_text((60, 60 + 24 * index), text)
+    for index, uri in links:
+        page.insert_link({"kind": pymupdf.LINK_URI, "uri": uri, "from": pymupdf.Rect(300, 45 + 24 * index, 400, 64 + 24 * index)})
+    return doc.tobytes()
+
+
+class Session:
+    """Answer requests from a dictionary of pages and remember what was asked."""
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def get(self, url, **_):
+        self.asked.append(url)
+        response = requests.Response()
+        response.url = url
+        body = self.pages.get(url)
+        response.status_code = 404 if body is None else 200
+        if isinstance(body, tuple):
+            response.status_code, response.headers["location"] = body
+            body = ""
+        response._content = body if isinstance(body, bytes) else (body or "").encode()
+        response.headers["content-type"] = "text/html; charset=utf-8"
+        return response
+
+
+def reader(pages, hosts=("aip.example.org",)):
+    return ls.Reader(hosts, Session(pages), pause=0)
+
+
+# The common EUROCONTROL layout: issue list, frames, menu, aerodrome page.
+EAIP = {
+    SITE + "/": '<a href="/2026-12-24-AIRAC/html/index-en-GB.html">Current</a>'
+                '<a href="/2027-01-21-AIRAC/html/index-en-GB.html">Issue</a>'
+                '<a href="/2026-11-26-AIRAC/html/index-en-GB.html">Issue</a>'
+                '<p>No part may be reproduced without prior written permission.</p>',
+    SITE + "/2026-12-24-AIRAC/html/index-en-GB.html": '<frameset><frame src="eAIP/menu-en-GB.html"></frameset>',
+    SITE + "/2026-12-24-AIRAC/html/eAIP/menu-en-GB.html":
+        '<a href="GM-AD-2.GMMN-en-GB.html">GMMN</a><a href="GM-AD-2.GMME-en-GB.html">GMME</a><a href="GM-GEN-1.1-en-GB.html">GEN 1.1</a>',
+    SITE + "/2026-12-24-AIRAC/html/eAIP/GM-AD-2.GMMN-en-GB.html":
+        '<table><tr><td>Aerodrome Chart - ICAO</td></tr><tr><td><a href="../../pdf/GMMN-1.pdf">AD 2 GMMN-1</a></td></tr>'
+        '<tr><td>Instrument Approach Chart ILS RWY 35R</td><td><a href="../../pdf/GMMN-2.pdf">PDF</a></td></tr>'
+        '<tr><td>Visual Approach Chart</td><td><a href="../../pdf/GMMN-3.pdf">PDF</a></td></tr>'
+        '<tr><td>RNAV SID coding table</td><td><a href="../../pdf/GMMN-4.pdf">PDF</a></td></tr></table>',
+    SITE + "/2026-12-24-AIRAC/pdf/GMMN-1.pdf": pdf("Aerodrome"),
+}
+
+# A PDF-only site: each aerodrome is one PDF whose links lead to untitled chart files.
+PDF_SITE = {
+    SITE + "/": '<script src="menu.js"></script>',
+    SITE + "/menu.js": 'add("GMMN","eaip/AD/AD2GMMN.pdf");add("GMMX","eaip/AD/AD2GMMX.pdf");',
+    SITE + "/eaip/AD/AD2GMMN.pdf": pdf("AD 2 GMMN", "Aerodrome chart", "Page", links=[
+        (1, SITE + "/eaip/cartes/AD2GMMN/AD2GMMN39-1.pdf"), (2, SITE + "/eaip/cartes/AD2GMMN/AD2GMMN39-3.pdf"),
+        (2, SITE + "/eaip/cartes/AD2GMMN/AD2GMMN39-4.pdf"), (2, SITE + "/eaip/cartes/AD2GMMX/AD2GMMX39-1.pdf")]),
+    SITE + "/eaip/cartes/AD2GMMN/AD2GMMN39-1.pdf": pdf("AERODROME CHART"),
+    SITE + "/eaip/cartes/AD2GMMN/AD2GMMN39-3.pdf": pdf("CARTE D'APPROCHE AUX INSTRUMENTS", "ILS Z RWY 35R", "VOR CBA"),
+    SITE + "/eaip/cartes/AD2GMMN/AD2GMMN39-4.pdf": pdf("VOR CBA 116.9"),
+}
+
+
+class LinkSourceTests(unittest.TestCase):
+    def setUp(self):
+        ls._sniffed.clear()
+        clock = patch.object(ls, "date", wraps=date)
+        self.addCleanup(clock.stop)
+        clock.start().today.return_value = date(2027, 1, 1)
+
+    def test_learns_standard_eaip_and_uses_current_issue(self):
+        source_reader = reader(EAIP)
+        result = ls.inspect(SITE + "/", source_reader)
+        self.assertEqual(result["status"], "ready", result)
+        self.assertEqual(result["source"]["country"], "Morocco")
+        self.assertEqual(result["source"]["airport_prefixes"], ["GM"])
+        self.assertEqual(result["airports"], ["GMME", "GMMN"])
+        self.assertEqual(result["trial"]["categories"], {"ADC": 1, "IAC": 1})
+        self.assertEqual(result["trial"]["effective_date"], "2026-12-24")
+        self.assertIn("prior written permission", result["terms"]["quotes"][0])
+        self.assertFalse([u for u in source_reader.session.asked if "2027-01-21" in u or "2026-11-26" in u])
+
+    def test_reads_pdf_only_site_from_script_menu(self):
+        result = ls.inspect(SITE + "/", reader(PDF_SITE))
+        self.assertEqual(result["status"], "ready", result)
+        charts = ls.discover("GMMN", result["source"], reader(PDF_SITE))
+        self.assertEqual([(c["chart_id"], c["category"]) for c in charts["charts"]],
+                         [("AD2GMMN39-1", "ADC"), ("AD2GMMN39-3", "IAC")])
+        self.assertIn("ILS Z RWY 35R", charts["charts"][1]["title"])
+        # A chart without a readable title is reported, not guessed.
+        self.assertEqual([u["url"][-15:] for u in charts["unrecognized"]], ["AD2GMMN39-4.pdf"])
+
+    def test_sign_in_and_unknown_sites_are_not_offered(self):
+        self.assertEqual(ls.inspect(SITE, reader({SITE: "<input type=password>"}))["status"], "login_required")
+        self.assertEqual(ls.inspect(SITE, reader({SITE: "<p>Welcome</p>"}))["status"], "not_recognized")
+
+    def test_robots_rules_are_obeyed(self):
+        pages = {**EAIP, SITE + "/robots.txt": "User-agent: *\nDisallow: /"}
+        source_reader = reader(pages)
+        with self.assertRaises(ls.SourceError):
+            ls.inspect(SITE + "/", source_reader)
+        self.assertEqual(source_reader.session.asked, [SITE + "/robots.txt"])
+
+    def test_private_addresses_and_foreign_redirects_are_refused(self):
+        for url in ("http://127.0.0.1:8765/", "http://localhost/", "http://192.168.1.1/", "file:///etc/passwd", "http://[::1]/"):
+            self.assertFalse(ls.public_url(url), url)
+        with self.assertRaises(ls.SourceError):
+            reader({SITE + "/": (302, "https://elsewhere.example.com/")}).get(SITE + "/")
+
+    def test_headings(self):
+        for text, expected in {
+            "Carte d’aérodrome - OACI": ("ADC", True),
+            "CARTE DE DÉPART NORMALISÉ AUX INSTRUMENTS (SID)": ("SID", True),
+            "CARTE D'ARRIVEE NORMALISEE (STAR)": ("STAR", True),
+            "Carte d'approche à vue": (None, True),
+            "Aerodrome Obstacle Chart": (None, True),
+            "VOR CBA 116.9": (None, False),
+        }.items():
+            self.assertEqual(ls.classify_heading(text), expected, text)
+
+
+class ServerSourceTests(unittest.TestCase):
+    def setUp(self):
+        from aip_agent import server
+        self.server = server
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, value in {"LOCAL_SOURCE_FILE": Path(folder.name) / "local.json", "log": lambda *a, **k: None}.items():
+            patcher = patch.object(server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        server.source_proposals.clear()
+
+    def test_link_in_chat_is_added_only_after_confirmation(self):
+        server = self.server
+        source = {"name": "Morocco AIP", "airport_prefixes": ["GM"], "airports": [], "adapter": "link_source",
+                  "source_url": SITE, "index_url": SITE}
+        study = {"status": "ready", "url": SITE, "message": "Found", "source": source}
+        with patch.object(ls, "inspect", return_value=study) as inspect:
+            answer = server.chat(server.ChatRequest(message=f"Please add {SITE}."))
+        inspect.assert_called_once_with(SITE)
+        self.assertEqual(answer["source_study"]["status"], "ready")
+        self.assertIsNone(server.source_for("GMMN"))
+        with self.assertRaises(server.HTTPException):
+            server.add_source(server.AddSourceRequest(url=SITE))
+        server.add_source(server.AddSourceRequest(url=SITE, terms_confirmed=True))
+        self.assertEqual(server.source_for("GMMN")["adapter"], "link_source")
+        self.assertEqual(server.source_for("EDDH")["adapter"], "dfs_germany")
+        self.assertTrue(json.loads(server.LOCAL_SOURCE_FILE.read_text(encoding="utf-8"))["sources"][0]["terms_confirmed_by_user"])
+        server.remove_source(server.SourceLinkRequest(url=SITE))
+        self.assertIsNone(server.source_for("GMMN"))
+
+    def test_every_public_adapter_loads(self):
+        for adapter in self.server.PUBLIC_ADAPTERS:
+            discover, publisher = self.server.public_adapter({"adapter": adapter, "name": "Added"})
+            self.assertTrue(callable(discover) and publisher)
+        self.assertIsNone(self.server.public_adapter({"adapter": "ead_basic_browser"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
