@@ -118,8 +118,9 @@ Paste the address of an official AIP website into the agent chat. The agent read
 
 - You confirm that the publisher's terms allow automatic downloads. The agent never decides that for you.
 - It works on public sites whose documents are named after their `AD 2 <ICAO>` section, as web pages or as PDFs with links.
-- It stops, and says so, when a site needs a sign-in, runs a bot check, disallows reading in `robots.txt`, or builds its menu with scripts it cannot follow. Those sites need their own adapter or the publisher's permission.
-- When a site blocks automated reading, open it in the dedicated browser and save the chart PDFs yourself. A file named after its aerodrome, such as `AD2GMMN39-3.pdf`, is filed under that airport and added to its combined PDF.
+- When a site asks for a bot check, the agent opens it in the dedicated browser and waits. Pass the check yourself, then click **Continue**. The agent reads the site and downloads its charts through that browser window, slowly, and stops if the check comes back.
+- It stops, and says so, when a site needs a sign-in, disallows reading in `robots.txt`, or builds its menu with scripts it cannot follow. Those sites need their own adapter or the publisher's permission.
+- If a site still refuses, open it in the dedicated browser and save the chart PDFs yourself. A file named after its aerodrome, such as `AD2GMMN39-3.pdf`, is filed under that airport and added to its combined PDF.
 - Linked PDFs without a recognizable chart title are counted and left out, never guessed.
 - Added sources are saved in `config/aip_sources.local.json`, which Git ignores. Remove one under **Configured AIP sources**.
 

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -593,7 +594,7 @@ def _search_ead_on_owner_thread(icao, categories):
     if context is None or page is None or page.is_closed():
         _browser_open_on_owner_thread("https://<scrubbed-url-domain>/fwf-eadbasic/public/cms/cmscontent.faces?configKey=default.home.page", icao)
         page = browser_state.get("page")
-    if previous_source == "croatia" and page is not None:
+    if previous_source in {"croatia", "link"} and page is not None:
         sources = load_sources()
         ead = next(s for s in sources if s.get("adapter") == "ead_basic_browser")
         page.goto(ead["index_url"], wait_until="domcontentloaded", timeout=60000)
@@ -648,6 +649,40 @@ def _ead_login_status_on_owner_thread():
         except Exception:
             continue
     return login_status(browser_state.get("page"))
+
+
+def _fetch_in_page_on_owner_thread(url, timeout):
+    from .browser_session import fetch_in_page
+    return fetch_in_page(browser_state.get("context"), url, timeout)
+
+
+def link_browser_session():
+    from .browser_session import BrowserSession
+    return BrowserSession(lambda url, timeout: _call_browser(_fetch_in_page_on_owner_thread, url, timeout))
+
+
+def link_reader(hosts):
+    from .browser_session import PAUSE
+    from .link_source import Reader
+    return Reader(hosts, link_browser_session(), pause=PAUSE)
+
+
+def read_through_browser(url, work):
+    """Do the work in the dedicated browser. Open the site once if needed; the user passes any check."""
+    from .link_source import BotCheckError
+    try:
+        return work()
+    except BotCheckError:
+        browser_state["active_source"] = "link"
+        browser_open(url)
+        # An earlier check may still be valid in the saved browser profile.
+        time.sleep(2)
+        return work()
+
+
+def check_required(url):
+    return {"status": "check_required", "url": url,
+            "message": "Pass the site's check in the dedicated browser window, then click Continue."}
 
 
 def _browser_request_bytes_on_owner_thread(url, timeout):
@@ -710,6 +745,9 @@ class AirportRequest(BaseModel):
 
 class SourceLinkRequest(BaseModel):
     url: str
+
+class StudySourceRequest(SourceLinkRequest):
+    use_browser: bool = False
 
 class AddSourceRequest(BaseModel):
     url: str
@@ -872,11 +910,37 @@ def sources():
     return {"configured_sources": len(items), "sources": items}
 
 
-def study_link(url: str):
+def study_link(url: str, use_browser: bool = False):
     """Study a publisher link and keep the proposal until the user confirms it."""
-    from .link_source import inspect
+    from .link_source import BotCheckError, inspect, public_url
     try:
-        result = inspect(url)
+        if use_browser:
+            if not public_url(url):
+                raise ValueError("Enter the publisher's public web address.")
+
+            def study():
+                found = inspect(url, link_reader([urlsplit(url).hostname]))
+                if found["status"] == "bot_check":
+                    raise BotCheckError()
+                return found
+            try:
+                result = read_through_browser(url, study)
+            except BotCheckError:
+                return check_required(url)
+            if result.get("source"):
+                result["source"]["access"] = "browser"
+        else:
+            result = inspect(url)
+            if result["status"] == "bot_check":
+                log("source_study", f"{result['url']}: bot check; waiting for the user", "info")
+                try:
+                    browser_state["active_source"] = "link"
+                    browser_open(result["url"])
+                except Exception as e:
+                    raise HTTPException(502, f"The site asks for a bot check, and the dedicated browser could not be opened: {e}")
+                return check_required(result["url"])
+    except HTTPException:
+        raise
     except requests.exceptions.SSLError:
         raise HTTPException(502, "The site's security certificate could not be verified, so it was not read.")
     except requests.RequestException as e:
@@ -895,8 +959,8 @@ def study_link(url: str):
 
 
 @app.post("/api/sources/study")
-def study_source(req: SourceLinkRequest):
-    return study_link(req.url)
+def study_source(req: StudySourceRequest):
+    return study_link(req.url, req.use_browser)
 
 
 @app.post("/api/sources/add")
@@ -967,7 +1031,14 @@ def scan_airport(req: AirportRequest):
     if adapter:
         discover, publisher = adapter
         try:
-            result = discover(icao, source)
+            if source.get("access") == "browser":
+                from .link_source import BotCheckError
+                try:
+                    result = read_through_browser(source["index_url"], lambda: discover(icao, source, link_reader(source["hosts"])))
+                except BotCheckError:
+                    return {**check_required(source["index_url"]), "icao": icao}
+            else:
+                result = discover(icao, source)
             result["charts"] = order_chart_records(result.get("charts", []))
             log("airport_scan", f"{icao} via {publisher}: discovered {result['discovered']} charts; direct links {result['downloadable']}", "success")
             return result
@@ -1092,7 +1163,15 @@ def download_airport(req: AirportRequest):
         raise HTTPException(400, "Configured source has no supported chart downloader.")
     try:
         discover, _ = adapter
-        catalog = discover(icao, source)
+        from .link_source import BotCheckError
+        in_browser = source.get("access") == "browser"
+        if in_browser:
+            try:
+                catalog = read_through_browser(source["index_url"], lambda: discover(icao, source, link_reader(source["hosts"])))
+            except BotCheckError as e:
+                raise HTTPException(409, f"{e} Then scan {icao} again.")
+        else:
+            catalog = discover(icao, source)
         direct = order_chart_records([c for c in catalog["charts"] if c.get("url", "").lower().split("?")[0].endswith(".pdf")
                                       # DFS serves its PDFs from addresses without a .pdf suffix.
                                       or (source.get("adapter") == "dfs_germany" and c.get("is_pdf"))])
@@ -1101,8 +1180,10 @@ def download_airport(req: AirportRequest):
         destination = CHARTS / icao
         destination.mkdir(parents=True, exist_ok=True)
         saved, updated, skipped, errors = [], [], [], []
-        session = requests.Session()
+        session = link_browser_session() if in_browser else requests.Session()
         for chart in direct:
+            if in_browser:
+                time.sleep(1)
             safe_id = re.sub(r"[^A-Z0-9._-]+", "-", str(chart.get("chart_id") or "chart").upper()).strip("-._")[:90]
             name = f"{icao}_{chart['category']}_{safe_id or 'chart'}.pdf"
             target = destination / name
@@ -1124,6 +1205,10 @@ def download_airport(req: AirportRequest):
                 part.replace(target)
                 record_official_pdf(target, icao, chart, chart["url"])
                 (updated if was_existing else saved).append(name)
+            except BotCheckError as e:
+                # Ask the user again rather than knocking on every remaining chart.
+                errors.append({"chart": name, "error": f"{e} The remaining charts were not requested."})
+                break
             except Exception as e:
                 target.with_suffix(".part").unlink(missing_ok=True)
                 errors.append({"chart": name, "error": str(e)})

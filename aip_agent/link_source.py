@@ -84,8 +84,8 @@ class SourceError(ValueError):
 class BotCheckError(SourceError):
     """The publisher screens out automated readers. That is its decision, so the agent stops."""
     def __init__(self):
-        super().__init__("The publisher's site runs a bot check that blocks automated reading, so the agent stopped. "
-                         "Ask the publisher for automated access, or open the site in the dedicated browser and save the charts yourself.")
+        super().__init__("The publisher's site asks for a bot check, so the agent stopped. "
+                         "Only you can pass it, in the dedicated browser window.")
 
 
 def is_bot_check(response) -> bool:
@@ -330,6 +330,9 @@ class Reader:
                 raise SourceError("The publisher redirected to an address outside its site.")
         if is_bot_check(response):
             raise BotCheckError()
+        # A browser follows redirects by itself, so check where it ended up.
+        if urlsplit(response.url).hostname not in self.hosts:
+            raise SourceError("The publisher redirected to an address outside its site.")
         response.raise_for_status()
         if len(response.content) > MAX_BYTES:
             raise SourceError("A publisher document was too large to read.")

@@ -175,6 +175,39 @@ class ServerSourceTests(unittest.TestCase):
         server.remove_source(server.SourceLinkRequest(url=SITE))
         self.assertIsNone(server.source_for("GMMN"))
 
+    def test_bot_check_hands_over_to_the_browser_and_back(self):
+        import base64
+        server, site, state = self.server, Session(PDF_SITE), {"passed": False, "opened": 0}
+
+        def fetch(function, url, timeout):
+            if not state["passed"]:
+                return {"url": url, "status": 403, "type": "text/html", "check": "challenge", "body": ""}
+            page = site.get(url)
+            return {"url": url, "status": page.status_code, "type": "text/html", "check": "",
+                    "body": base64.b64encode(page.content).decode()}
+
+        def opened(url, icao=None):
+            state["opened"] += 1
+        ls._sniffed.clear()
+        link = SITE + "/"
+        with patch.object(server, "_call_browser", fetch), patch.object(server, "browser_open", opened), \
+                patch.object(server.time, "sleep"), \
+                patch.object(ls, "inspect", wraps=ls.inspect) as inspect:
+            inspect.side_effect = lambda url, reader=None: ({"status": "bot_check", "url": url} if reader is None
+                                                            else inspect._mock_wraps(url, reader))
+            self.assertEqual(server.study_link(link)["status"], "check_required")
+            self.assertEqual(state["opened"], 1)
+            # Clicking Continue too early asks again.
+            self.assertEqual(server.study_link(link, True)["status"], "check_required")
+            state["passed"] = True
+            self.assertEqual(server.study_link(link, True)["status"], "ready")
+            server.add_source(server.AddSourceRequest(url=link, terms_confirmed=True))
+            self.assertEqual(server.source_for("GMMN")["access"], "browser")
+            scan = server.scan_airport(server.AirportRequest(icao="GMMN"))
+            self.assertEqual(scan["discovered"], 2)
+            state["passed"] = False
+            self.assertEqual(server.scan_airport(server.AirportRequest(icao="GMMN"))["status"], "check_required")
+
     def test_manually_saved_chart_is_filed_under_its_airport(self):
         import shutil
         server, root = self.server, self.server.LOCAL_SOURCE_FILE.parent
