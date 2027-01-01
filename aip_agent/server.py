@@ -10,8 +10,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 import requests
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 import uvicorn
@@ -569,8 +568,6 @@ def _browser_open_on_owner_thread(url: str, icao: Optional[str] = None):
         page = context.pages[0] if context.pages else context.new_page()
         browser_state.update({"playwright": pw, "context": context, "page": page})
         page.on("download", lambda d: save_download(d))
-        # Publishers often open charts in a new tab.
-        context.on("page", lambda tab: tab.on("download", lambda d: save_download(d)))
     page = browser_state["page"]
     browser_state["active_icao"] = icao.upper() if icao and re.fullmatch(r"[A-Za-z]{4}", icao) else None
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -683,45 +680,14 @@ def read_through_browser(url, work):
 
 def check_required(url, again=False):
     message = ("The site is still asking for its check. If it comes back every time you pass it, the site does not accept "
-               "the agent's browser. In that case, save the chart PDFs with your normal browser and use Import saved charts."
+               "the agent's browser, and its charts cannot be downloaded automatically without the publisher's permission."
                if again else "Pass the site's check in the dedicated browser window, then click Continue.")
-    return {"status": "check_required", "url": url, "message": message, "repeated": again}
+    return {"status": "check_required", "url": url, "message": message}
 
 
 def _browser_request_bytes_on_owner_thread(url, timeout):
     response = browser_state["context"].request.get(url, timeout=timeout)
     return response.ok, response.status, response.body()
-
-def import_chart(filename: str, content: bytes, icao: str = ""):
-    """File a chart PDF that the user saved with their own browser. The bundle is built separately."""
-    from .link_source import NAMES, _is_aerodrome_document, codes_in, identify_file
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "-", filename.replace("\\", "/").rsplit("/", 1)[-1])
-    # Browsers save a second copy of AD2GMMN39-3.pdf as "AD2GMMN39-3 (1).pdf".
-    stem = re.sub(r"\s*\(\d+\)$", "", Path(name).stem).strip(" .")
-    if not stem or Path(name).suffix.lower() != ".pdf" or not content.startswith(b"%PDF-"):
-        raise ValueError("This is not a PDF.")
-    airport = next(iter(codes_in(stem)), None) or icao.strip().upper()
-    if not re.fullmatch(r"[A-Z]{4}", airport):
-        raise ValueError("The file name does not say which airport this is. Enter the ICAO code next to Import and try again.")
-    if _is_aerodrome_document(f"https://file/{stem}", airport):
-        raise ValueError("This is the airport's text, not a chart, so it was left out.")
-    folder = CHARTS / airport
-    folder.mkdir(parents=True, exist_ok=True)
-    target, part = folder / f"{stem}.pdf", folder / f"{stem}.part"
-    existed = target.exists()
-    try:
-        part.write_bytes(content)
-        _, category, title = identify_file(part)
-        # AD2GMMN39-10 follows AD2GMMN39-9 in the combined PDF.
-        page = re.search(r"(\d+)(?:[-_.](\d+))?[A-Z]?$", stem, re.I)
-        order = int(page[1][-4:]) * 1000 + int((page[2] or "0")[-3:]) if page else None
-        part.replace(target)
-        record_official_pdf(target, airport, {"category": category, "chart_id": stem, "source_order": order,
-                                              "title": f"{stem} {title or '(type not recognized)'}"}, None)
-    finally:
-        part.unlink(missing_ok=True)
-    return {"icao": airport, "file": target.name, "category": category, "type": NAMES.get(category), "updated": existed}
-
 
 def save_download(download):
     try:
@@ -735,7 +701,7 @@ def save_download(download):
         h = hashlib.sha256(target.read_bytes()).hexdigest()
         is_pdf = target.suffix.lower() == ".pdf"
         airport, category = filename_chart(target.name)
-        title = None
+        airport = airport or browser_state.get("active_icao")
         valid = True
         if is_pdf:
             try:
@@ -745,18 +711,13 @@ def save_download(download):
                 doc.close()
             except Exception:
                 valid = False
-        if is_pdf and valid and not (airport and category):
-            from .link_source import identify_file
-            named, printed, title = identify_file(target)
-            airport, category = airport or named, category or printed
-        airport = airport or browser_state.get("active_icao")
         with db() as c:
             page = browser_state.get("page")
-            c.execute("""INSERT INTO downloads(filename,path,source_url,airport_icao,category,airac_cycle,sha256,downloaded_at,status,chart_title)
-                         VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            c.execute("""INSERT INTO downloads(filename,path,source_url,airport_icao,category,airac_cycle,sha256,downloaded_at,status)
+                         VALUES(?,?,?,?,?,?,?,?,?)""",
                       (target.name, str(target.relative_to(ROOT)), page.url if page else None, airport, category,
                        pdf_effective_date(target) if is_pdf and valid else None, h, datetime.now(timezone.utc).isoformat(),
-                       "verified_pdf" if is_pdf and valid else ("invalid_pdf" if is_pdf else "downloaded"), title))
+                       "verified_pdf" if is_pdf and valid else ("invalid_pdf" if is_pdf else "downloaded")))
         if is_pdf and valid and airport:
             curated = CHARTS / airport
             curated.mkdir(parents=True, exist_ok=True)
@@ -891,30 +852,6 @@ Keep answers concise but precise. Ask for an ICAO code if needed."""
     except Exception as e:
         log("chat_error", str(e), "error")
         raise HTTPException(500, f"Local model error: {e}")
-
-@app.post("/api/charts/import")
-async def import_saved_chart(request: Request, filename: str, icao: str = ""):
-    # Asking for this type keeps other websites from posting files to the local app.
-    if request.headers.get("content-type", "").split(";")[0] != "application/pdf":
-        raise HTTPException(415, "Send a PDF.")
-    content = await request.body()
-    try:
-        result = await run_in_threadpool(import_chart, filename, content, icao)
-    except Exception as e:
-        raise HTTPException(400, str(e))
-    log("chart_import", f"{result['icao']}: {result['file']}", "success")
-    return result
-
-
-@app.post("/api/charts/bundle")
-def bundle_charts(req: AirportRequest):
-    icao = req.icao.strip().upper()
-    if not re.fullmatch(r"[A-Z]{4}", icao) or not (CHARTS / icao).is_dir():
-        raise HTTPException(404, "No charts are saved for this airport.")
-    bundle_info = build_bundle(icao)
-    write_manifest(icao, bundle_info=bundle_info)
-    return {"icao": icao, "bundle": str(bundle_info["path"]) if bundle_info else None}
-
 
 @app.post("/api/browser/open")
 def open_site(req: OpenRequest):

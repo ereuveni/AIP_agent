@@ -31,7 +31,6 @@ small{color:#9caec4}.list{max-height:240px;overflow:auto;font-size:12px;line-hei
 <aside>
 <section class="panel"><h2>Airport chart collection</h2><small>Searches EAD Basic for supported European ICAO prefixes, or uses a configured national source. Charts and the combined PDF are saved under charts/&lt;ICAO&gt;.</small><div class="row"><button onclick="scanAirport('LIMC')">Scan LIMC · EAD</button><button onclick="scanAirport('LEBL')">Scan LEBL · ENAIRE</button></div><div class="row"><input id="otherIcao" maxlength="4" placeholder="Other European ICAO, e.g. EDDF"><button onclick="scanAirport(document.getElementById('otherIcao').value)">Search airport</button></div><div id="airportResult" class="list" style="margin-top:8px">Ready for LIMC, LEBL, and supported EAD airports.</div></section>
 <section class="panel"><h2>Browser</h2><input id="url" placeholder="https:// official AIP website URL"><div class="row"><button onclick="openBrowser()">Open in dedicated browser</button><button class="secondary" onclick="closeBrowser()">Close</button></div><small>Log in manually in the opened browser if required. Downloads are captured in downloads/inbox.</small></section>
-<section class="panel" style="margin-top:16px"><h2>Import saved charts</h2><small>For sites that do not accept the agent's browser. Save the chart PDFs with your normal browser, then choose them here. They are filed by the airport in the file name.</small><div class="row"><input id="importIcao" maxlength="4" placeholder="ICAO, if not in the names"><button onclick="document.getElementById('importFiles').click()">Import saved charts</button></div><input id="importFiles" type="file" accept="application/pdf,.pdf" multiple hidden onchange="importCharts(this)"><div id="importResult" class="list"></div></section>
 <section class="panel" style="margin-top:16px"><h2>Recent downloads</h2><div id="downloads" class="list">No downloads recorded.</div></section>
 <section class="panel" style="margin-top:16px"><h2>Configured AIP sources</h2><div id="sources" class="list">No verified source adapters configured.</div></section>
 </aside></div>
@@ -40,19 +39,6 @@ small{color:#9caec4}.list{max-height:240px;overflow:auto;font-size:12px;line-hei
 async function api(url,opts={}){const r=await fetch(url,{headers:{'Content-Type':'application/json'},...opts});const d=await r.json();if(!r.ok)throw Error(d.detail||'Request failed');return d}
 function addMsg(role,text){const p=document.createElement('p');p.className='msg '+role;p.textContent=(role==='user'?'You: ':'Agent: ')+text;document.getElementById('chatlog').appendChild(p);document.getElementById('chatlog').scrollTop=999999}
 async function sendChat(){const el=document.getElementById('prompt'),b=document.getElementById('send'),v=el.value.trim();if(!v)return;addMsg('user',v);el.value='';b.disabled=true;try{const d=await api('/api/chat',{method:'POST',body:JSON.stringify({message:v})});addMsg('assistant',d.answer);if(d.source_study)showStudy(d.source_study)}catch(e){addMsg('assistant','Error: '+e.message)}finally{b.disabled=false}}
-async function importCharts(input){
-  const files=[...input.files],box=document.getElementById('importResult'),icao=document.getElementById('importIcao').value.trim(),airports=new Set(),notes=[];let done=0;
-  input.value='';
-  for(const f of files){
-    box.textContent='Importing '+f.name+'…';
-    try{const d=await api('/api/charts/import?'+new URLSearchParams({filename:f.name,icao}),{method:'POST',headers:{'Content-Type':'application/pdf'},body:f});airports.add(d.icao);done++;if(!d.type)notes.push(f.name+': imported, chart type not recognized')}catch(e){notes.push(f.name+': '+e.message)}
-  }
-  const made=[];
-  for(const a of airports){try{const d=await api('/api/charts/bundle',{method:'POST',body:JSON.stringify({icao:a})});made.push(d.bundle)}catch(e){notes.push(a+': '+e.message)}}
-  box.textContent='Imported '+done+' of '+files.length+'. '+(made.length?'Combined PDF: '+made.join(', '):'');
-  for(const n of notes){const p=document.createElement('div');p.className='item';p.textContent=n;box.appendChild(p)}
-  refresh();
-}
 function continueButton(action){const b=document.createElement('button');b.textContent='Continue';b.onclick=()=>{b.disabled=true;action()};return b}
 function showStudy(s){
   const log=document.getElementById('chatlog'),box=document.createElement('div');box.className='msg assistant';

@@ -492,15 +492,6 @@ def _printed_title(text: str):
     return category, known, title
 
 
-def identify_file(path):
-    """Name the aerodrome, category and title of a chart the user saved by hand."""
-    import pymupdf
-    codes = codes_in(path.name)
-    with pymupdf.open(path) as doc:
-        category, _, title = _printed_title(doc[0].get_text() if doc.page_count else "")
-    return (codes[0] if codes else None), category, title or None
-
-
 def read_chart(reader: Reader, url: str):
     """Classify a chart from the title printed on it: (category, known, title)."""
     cached = _sniffed.get(url)
