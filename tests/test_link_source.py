@@ -208,6 +208,26 @@ class ServerSourceTests(unittest.TestCase):
             state["passed"] = False
             self.assertEqual(server.scan_airport(server.AirportRequest(icao="GMMN"))["status"], "check_required")
 
+    def test_import_of_charts_saved_in_the_normal_browser(self):
+        server, root = self.server, self.server.LOCAL_SOURCE_FILE.parent
+        approach = pdf("CARTE D'APPROCHE AUX INSTRUMENTS", "ILS Z RWY 35R")
+        with patch.multiple(server, ROOT=root, CHARTS=root / "charts", DB_PATH=root / "t.sqlite3"):
+            server.init_db()
+            first = server.import_chart("AD2GMMN39-10.pdf", approach)
+            self.assertEqual((first["icao"], first["category"], first["updated"]), ("GMMN", "IAC", False))
+            server.import_chart("AD2GMMN39-9.pdf", approach)
+            self.assertTrue(server.import_chart("AD2GMMN39-9 (1).pdf", approach)["updated"])
+            self.assertEqual(server.import_chart("../../chart.pdf", approach, "gmme")["icao"], "GMME")
+            for name, content in (("AD2GMMN.pdf", approach), ("AD2GMMN39-1.pdf", b"<html>"), ("chart.pdf", approach)):
+                with self.assertRaises(ValueError, msg=name):
+                    server.import_chart(name, content)
+            bundle = server.bundle_charts(server.AirportRequest(icao="GMMN"))["bundle"]
+            with pymupdf.open(bundle) as doc:
+                self.assertEqual(doc.page_count, 2)
+                titles = [entry[1] for entry in doc.get_toc()]
+        self.assertLess(next(i for i, t in enumerate(titles) if "39-9" in t), next(i for i, t in enumerate(titles) if "39-10" in t))
+        self.assertEqual(sorted(p.name for p in (root / "charts" / "GMMN").glob("AD2*")), ["AD2GMMN39-10.pdf", "AD2GMMN39-9.pdf"])
+
     def test_manually_saved_chart_is_filed_under_its_airport(self):
         import shutil
         server, root = self.server, self.server.LOCAL_SOURCE_FILE.parent
