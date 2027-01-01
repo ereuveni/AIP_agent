@@ -567,6 +567,8 @@ def _browser_open_on_owner_thread(url: str, icao: Optional[str] = None):
         page = context.pages[0] if context.pages else context.new_page()
         browser_state.update({"playwright": pw, "context": context, "page": page})
         page.on("download", lambda d: save_download(d))
+        # Publishers often open charts in a new tab.
+        context.on("page", lambda tab: tab.on("download", lambda d: save_download(d)))
     page = browser_state["page"]
     browser_state["active_icao"] = icao.upper() if icao and re.fullmatch(r"[A-Za-z]{4}", icao) else None
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -664,7 +666,7 @@ def save_download(download):
         h = hashlib.sha256(target.read_bytes()).hexdigest()
         is_pdf = target.suffix.lower() == ".pdf"
         airport, category = filename_chart(target.name)
-        airport = airport or browser_state.get("active_icao")
+        title = None
         valid = True
         if is_pdf:
             try:
@@ -674,13 +676,18 @@ def save_download(download):
                 doc.close()
             except Exception:
                 valid = False
+        if is_pdf and valid and not (airport and category):
+            from .link_source import identify_file
+            named, printed, title = identify_file(target)
+            airport, category = airport or named, category or printed
+        airport = airport or browser_state.get("active_icao")
         with db() as c:
             page = browser_state.get("page")
-            c.execute("""INSERT INTO downloads(filename,path,source_url,airport_icao,category,airac_cycle,sha256,downloaded_at,status)
-                         VALUES(?,?,?,?,?,?,?,?,?)""",
+            c.execute("""INSERT INTO downloads(filename,path,source_url,airport_icao,category,airac_cycle,sha256,downloaded_at,status,chart_title)
+                         VALUES(?,?,?,?,?,?,?,?,?,?)""",
                       (target.name, str(target.relative_to(ROOT)), page.url if page else None, airport, category,
                        pdf_effective_date(target) if is_pdf and valid else None, h, datetime.now(timezone.utc).isoformat(),
-                       "verified_pdf" if is_pdf and valid else ("invalid_pdf" if is_pdf else "downloaded")))
+                       "verified_pdf" if is_pdf and valid else ("invalid_pdf" if is_pdf else "downloaded"), title))
         if is_pdf and valid and airport:
             curated = CHARTS / airport
             curated.mkdir(parents=True, exist_ok=True)

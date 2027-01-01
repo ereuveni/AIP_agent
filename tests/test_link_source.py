@@ -109,6 +109,16 @@ class LinkSourceTests(unittest.TestCase):
         self.assertEqual(ls.inspect(SITE, reader({SITE: "<input type=password>"}))["status"], "login_required")
         self.assertEqual(ls.inspect(SITE, reader({SITE: "<p>Welcome</p>"}))["status"], "not_recognized")
 
+    def test_bot_check_stops_the_agent(self):
+        source_reader = reader({})
+        blocked = requests.Response()
+        blocked.status_code, blocked.url, blocked._content = 403, SITE, b"<title>Just a moment...</title>"
+        blocked.headers["cf-mitigated"] = "challenge"
+        source_reader.session.get = lambda *a, **k: blocked
+        self.assertEqual(ls.inspect(SITE, source_reader)["status"], "bot_check")
+        with self.assertRaises(ls.BotCheckError):
+            ls.discover("GMMN", {"index_url": SITE}, source_reader)
+
     def test_robots_rules_are_obeyed(self):
         pages = {**EAIP, SITE + "/robots.txt": "User-agent: *\nDisallow: /"}
         source_reader = reader(pages)
@@ -138,7 +148,7 @@ class ServerSourceTests(unittest.TestCase):
     def setUp(self):
         from aip_agent import server
         self.server = server
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         for name, value in {"LOCAL_SOURCE_FILE": Path(folder.name) / "local.json", "log": lambda *a, **k: None}.items():
             patcher = patch.object(server, name, value)
@@ -164,6 +174,27 @@ class ServerSourceTests(unittest.TestCase):
         self.assertTrue(json.loads(server.LOCAL_SOURCE_FILE.read_text(encoding="utf-8"))["sources"][0]["terms_confirmed_by_user"])
         server.remove_source(server.SourceLinkRequest(url=SITE))
         self.assertIsNone(server.source_for("GMMN"))
+
+    def test_manually_saved_chart_is_filed_under_its_airport(self):
+        import shutil
+        server, root = self.server, self.server.LOCAL_SOURCE_FILE.parent
+        original = root / "original.pdf"
+        original.write_bytes(pdf("CARTE D'APPROCHE AUX INSTRUMENTS", "ILS Z RWY 35R"))
+
+        class Download:
+            suggested_filename = "AD2GMMN39-3.pdf"
+            def save_as(self, target):
+                shutil.copy(original, target)
+        (root / "inbox").mkdir()
+        with patch.multiple(server, ROOT=root, DOWNLOADS=root / "inbox", CHARTS=root / "charts", DB_PATH=root / "t.sqlite3"):
+            server.init_db()
+            server.save_download(Download())
+            connection = server.db()
+            row = dict(connection.execute("SELECT * FROM downloads").fetchone())
+            connection.close()
+        self.assertEqual((row["airport_icao"], row["category"]), ("GMMN", "IAC"))
+        self.assertIn("ILS Z RWY 35R", row["chart_title"])
+        self.assertEqual(len(list((root / "charts" / "GMMN").glob("GMMN_AIP_Charts_*.pdf"))), 1)
 
     def test_every_public_adapter_loads(self):
         for adapter in self.server.PUBLIC_ADAPTERS:

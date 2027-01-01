@@ -112,6 +112,17 @@ A chart's category may be named differently by different publishers. Adapter log
 
 **PDF marked invalid:** Some publisher downloads are HTML login/error pages saved with a `.pdf` extension. Check the file manually; do not treat it as a valid chart.
 
+## Adding a source from a link
+
+Paste the address of an official AIP website into the agent chat. The agent reads the publisher's pages, finds the aerodromes, works out the country, and tries one airport. It then shows what it found, with any terms of use it came across. Tick the confirmation and click **Add this source** to start using it for that country's airports.
+
+- You confirm that the publisher's terms allow automatic downloads. The agent never decides that for you.
+- It works on public sites whose documents are named after their `AD 2 <ICAO>` section, as web pages or as PDFs with links.
+- It stops, and says so, when a site needs a sign-in, runs a bot check, disallows reading in `robots.txt`, or builds its menu with scripts it cannot follow. Those sites need their own adapter or the publisher's permission.
+- When a site blocks automated reading, open it in the dedicated browser and save the chart PDFs yourself. A file named after its aerodrome, such as `AD2GMMN39-3.pdf`, is filed under that airport and added to its combined PDF.
+- Linked PDFs without a recognizable chart title are counted and left out, never guessed.
+- Added sources are saved in `config/aip_sources.local.json`, which Git ignores. Remove one under **Configured AIP sources**.
+
 ## Source adapter limits
 
 The agent does not automate EAD credentials or bypass its login. ENAIRE downloads are limited to direct PDFs exposed by the official index; if its structure changes, scan results report that and open the official source instead of guessing URLs. Check every chart's printed effective date when using the collection.

@@ -81,6 +81,20 @@ class SourceError(ValueError):
     """A problem worth showing to the user as it is."""
 
 
+class BotCheckError(SourceError):
+    """The publisher screens out automated readers. That is its decision, so the agent stops."""
+    def __init__(self):
+        super().__init__("The publisher's site runs a bot check that blocks automated reading, so the agent stopped. "
+                         "Ask the publisher for automated access, or open the site in the dedicated browser and save the charts yourself.")
+
+
+def is_bot_check(response) -> bool:
+    if response.headers.get("cf-mitigated", "").lower() == "challenge":
+        return True
+    return response.status_code in {403, 429, 503} and bool(re.search(
+        r"challenge-platform|cf-chl|captcha|_Incapsula_|verify you are (?:a )?human", response.text[:20000], re.I))
+
+
 def plain(text: str) -> str:
     """Drop accents and collapse spaces so French and Spanish titles match simple patterns."""
     text = unicodedata.normalize("NFKD", text or "").replace("’", "'")
@@ -314,6 +328,8 @@ class Reader:
             url = _absolute(response.url, response.headers.get("location"))
             if not url or not self.allowed(url):
                 raise SourceError("The publisher redirected to an address outside its site.")
+        if is_bot_check(response):
+            raise BotCheckError()
         response.raise_for_status()
         if len(response.content) > MAX_BYTES:
             raise SourceError("A publisher document was too large to read.")
@@ -391,8 +407,8 @@ def crawl(reader: Reader, start: str, icao=None, learn_hosts=False, limit=MAX_PA
         _, _, url = heapq.heappop(queue)
         try:
             page = reader.page(url)
-        except (requests.RequestException, SourceError, RuntimeError, ValueError) as error:
-            if url == start:
+        except (requests.RequestException, RuntimeError, ValueError) as error:
+            if url == start or isinstance(error, BotCheckError):
                 raise
             errors.append({"url": url, "error": str(error)[:200]})
             continue
@@ -464,6 +480,24 @@ def _language_key(url: str) -> str:
     return re.sub(r"[-_.](?:en|fr|es|pt|ar)(?:[-_][a-z]{2})?(?=\.pdf$)", "", unquote(urlsplit(url).path), flags=re.I).casefold()
 
 
+def _printed_title(text: str):
+    category, known = classify_heading(text)
+    title = ""
+    if category:
+        detail = PROCEDURE.search(text) or re.search(RUNWAY, text, re.I)
+        title = " ".join([NAMES[category], *([" ".join(detail[0].split())] if detail else [])])
+    return category, known, title
+
+
+def identify_file(path):
+    """Name the aerodrome, category and title of a chart the user saved by hand."""
+    import pymupdf
+    codes = codes_in(path.name)
+    with pymupdf.open(path) as doc:
+        category, _, title = _printed_title(doc[0].get_text() if doc.page_count else "")
+    return (codes[0] if codes else None), category, title or None
+
+
 def read_chart(reader: Reader, url: str):
     """Classify a chart from the title printed on it: (category, known, title)."""
     cached = _sniffed.get(url)
@@ -475,12 +509,7 @@ def read_chart(reader: Reader, url: str):
         raise SourceError("the link did not return a PDF")
     with pymupdf.open(stream=content, filetype="pdf") as doc:
         text = doc[0].get_text() if doc.page_count else ""
-    category, known = classify_heading(text)
-    title = ""
-    if category:
-        detail = PROCEDURE.search(text) or re.search(RUNWAY, text, re.I)
-        title = " ".join([NAMES[category], *([" ".join(detail[0].split())] if detail else [])])
-    result = (category, known, title)
+    result = _printed_title(text)
     _sniffed[url] = (time.monotonic(), result)
     return result
 
@@ -512,6 +541,8 @@ def chart_records(reader: Reader, icao: str, documents: dict, issue, limit=None)
         if not known:
             try:
                 category, known, title = read_chart(reader, url)
+            except BotCheckError:
+                raise
             except (requests.RequestException, RuntimeError, ValueError) as error:
                 unknown.append({"url": url, "reason": str(error)[:200]})
                 continue
@@ -585,6 +616,8 @@ def inspect(url: str, reader=None) -> dict:
     reader = reader or Reader([host])
     try:
         found = crawl(reader, url, learn_hosts=True)
+    except BotCheckError as error:
+        return {"status": "bot_check", "url": url, "message": str(error)}
     except requests.HTTPError as error:
         if error.response is not None and error.response.status_code in {401, 403}:
             return {"status": "login_required", "url": url,
