@@ -6,11 +6,12 @@ made by the open page itself, one at a time, and a new check stops the work at o
 from __future__ import annotations
 
 import base64
+import re
 from urllib.parse import urlsplit
 
 import requests
 
-from .link_source import BotCheckError, is_bot_check
+from .link_source import BotCheckError, SignInRequired, is_bot_check
 
 PAUSE = 1.0
 
@@ -40,19 +41,35 @@ def fetch_in_page(context, url: str, timeout: float):
     return None
 
 
+def needs_sign_in(response) -> bool:
+    if response.status_code in {401, 403}:
+        return True
+    return ("html" in response.headers["content-type"]
+            and bool(re.search(rb"<input[^>]+type\s*=\s*[\"']?password", response.content, re.I)))
+
+
 class BrowserSession:
     """The part of requests.Session that the source adapters use."""
-    def __init__(self, fetch):
+    def __init__(self, fetch, sign_in=False):
         self.fetch = fetch
+        self.sign_in = sign_in
 
     def get(self, url, timeout=60, **_):
-        result = self.fetch(url, timeout)
+        try:
+            result = self.fetch(url, timeout)
+        except requests.ConnectionError:
+            # A page cannot follow a redirect to a sign-in service on another host.
+            if self.sign_in:
+                raise SignInRequired(url) from None
+            raise
         if result is None:
-            raise BotCheckError()
+            raise SignInRequired(url) if self.sign_in else BotCheckError()
         response = requests.Response()
         response.url, response.status_code = result["url"], result["status"]
         response._content = base64.b64decode(result["body"])
         response.headers.update({"content-type": result["type"], "cf-mitigated": result["check"]})
         if is_bot_check(response):
             raise BotCheckError()
+        if self.sign_in and not urlsplit(url).path == "/robots.txt" and needs_sign_in(response):
+            raise SignInRequired(url)
         return response

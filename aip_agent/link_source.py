@@ -37,7 +37,9 @@ SNIFF_TTL = 6 * 3600
 AD2 = re.compile(r"(?<![A-Z])AD[\s._-]*2[\s._-]*([A-Z]{4})(?![A-Z])", re.I)
 CODE_LABEL = re.compile(r"^\W*([A-Z]{4})\s*(?:[-–—/:]|$)|\(([A-Z]{4})\)")
 NOT_CODES = {"LIST", "DATA", "PAGE", "MAIN", "MENU", "TEXT", "INFO", "HOME", "FILE", "MAPS", "FROM", "HELP", "LINK"}
-ISSUE = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?=-(?:NON-?)?AIRAC|/)", re.I)
+# "2026-12-24-AIRAC/" and "A_07-2026_2026_08_06/"
+ISSUE = re.compile(r"(?<!\d)(20\d\d([-_])\d\d\2\d\d)(?=[-_](?:NON-?)?AIRAC|/)", re.I)
+SIGN_OUT = re.compile(r"\b(?:log|sign)[\s_-]?(?:out|off)\b|\besci\b|\bdisconnetti\b|d[eé]connexion", re.I)
 STALE = re.compile(r"\b(?:next|future|upcoming|previous|archives?|expired|superseded|prochaine?|pr[eé]c[eé]dente?)\b", re.I)
 OFF_TOPIC = re.compile(r"\b(?:NOTAM|SUP(?:PLEMENTS?)?|AIC|GEN|ENR|AMDT|contact|news|login|logout)\b|/(?:sup|amdt|e?aic|gen|enr)/", re.I)
 ON_TOPIC = re.compile(r"\b(?:e?AIP|AIRAC|AD|aerodromes?|a[eé]rodromes?|airports?|charts?|cartes?|menu|toc|index|current|effective|en vigueur)\b|e-?aip", re.I)
@@ -81,7 +83,18 @@ class SourceError(ValueError):
     """A problem worth showing to the user as it is."""
 
 
-class BotCheckError(SourceError):
+class UserActionRequired(SourceError):
+    """The user has to do something in the dedicated browser before the work can continue."""
+
+
+class SignInRequired(UserActionRequired):
+    """The publisher wants a sign-in. Only the user enters credentials, in the browser."""
+    def __init__(self, url):
+        super().__init__("The publisher asks you to sign in, in the dedicated browser window.")
+        self.url = url
+
+
+class BotCheckError(UserActionRequired):
     """The publisher screens out automated readers. That is its decision, so the agent stops."""
     def __init__(self):
         super().__init__("The publisher's site asks for a bot check, so the agent stopped. "
@@ -163,9 +176,9 @@ def codes_in(text: str) -> list[str]:
 
 def _issue_date(url: str):
     found = ISSUE.findall(unquote(urlsplit(url).path))
-    for value in reversed(found):
+    for value, _ in reversed(found):
         try:
-            return date.fromisoformat(value)
+            return date.fromisoformat(value.replace("_", "-"))
         except ValueError:
             continue
     return None
@@ -360,6 +373,8 @@ def _score(url: str, label: str, icao) -> int:
     """Rank a page to open next; a negative score means it is not worth opening."""
     path = unquote(urlsplit(url).path)
     text = f"{path} {label}"
+    if SIGN_OUT.search(text):
+        return -1
     codes = codes_in(path) or codes_in(label)
     if icao:
         if icao in codes or re.search(rf"(?<![A-Z]){icao}(?![A-Z])", text, re.I):
@@ -411,7 +426,7 @@ def crawl(reader: Reader, start: str, icao=None, learn_hosts=False, limit=MAX_PA
         try:
             page = reader.page(url)
         except (requests.RequestException, RuntimeError, ValueError) as error:
-            if url == start or isinstance(error, BotCheckError):
+            if url == start or isinstance(error, UserActionRequired):
                 raise
             errors.append({"url": url, "error": str(error)[:200]})
             continue
@@ -535,7 +550,7 @@ def chart_records(reader: Reader, icao: str, documents: dict, issue, limit=None)
         if not known:
             try:
                 category, known, title = read_chart(reader, url)
-            except BotCheckError:
+            except UserActionRequired:
                 raise
             except (requests.RequestException, RuntimeError, ValueError) as error:
                 unknown.append({"url": url, "reason": str(error)[:200]})
@@ -581,6 +596,7 @@ def discover(icao: str, source: dict, reader=None, limit=None) -> dict:
     return {"status": "ok" if charts else "no_charts", "icao": icao, "source": start,
             "publisher_effective_date": found["issue"].isoformat() if found["issue"] else None,
             "message": message, "charts": charts, "unrecognized": unknown,
+            "pages_read": found["pages"], "page_errors": found["errors"],
             "discovered": len(charts), "downloadable": len(charts)}
 
 

@@ -132,6 +132,12 @@ class LinkSourceTests(unittest.TestCase):
         with self.assertRaises(ls.SourceError):
             reader({SITE + "/": (302, "https://elsewhere.example.com/")}).get(SITE + "/")
 
+    def test_issue_folders_and_sign_out_links(self):
+        self.assertEqual(ls._issue_date("https://a.example.org/A_07-2026_2026_08_06/index.html"), date(2026, 8, 6))
+        self.assertEqual(ls._issue_date("https://a.example.org/2026-12-24-AIRAC/html/index.html"), date(2026, 12, 24))
+        self.assertIsNone(ls._issue_date("https://a.example.org/eaip/LI_AD_2_LIMC_6-9_en_2014-04-03.pdf"))
+        self.assertLess(ls._score("https://a.example.org/eaip/logout", "Log out of LIMC", "LIMC"), 0)
+
     def test_headings(self):
         for text, expected in {
             "Carte d’aérodrome - OACI": ("ADC", True),
@@ -207,6 +213,42 @@ class ServerSourceTests(unittest.TestCase):
             self.assertEqual(scan["discovered"], 2)
             state["passed"] = False
             self.assertEqual(server.scan_airport(server.AirportRequest(icao="GMMN"))["status"], "check_required")
+
+    def test_italy_waits_for_sign_in_and_then_scans(self):
+        import base64
+        server = self.server
+        source = server.source_for("LIMC")
+        self.assertEqual((source["name"], server.source_for("LIRF")["name"]), ("ENAV AIP Italia",) * 2)
+        root = source["index_url"].rsplit("/", 1)[0]
+        site = Session({
+            source["index_url"]: '<a href="2026-12-24-AIRAC/html/index-en-GB.html">Current</a>',
+            root + "/2026-12-24-AIRAC/html/index-en-GB.html": '<frame src="LI-menu-en-GB.html">',
+            root + "/2026-12-24-AIRAC/html/LI-menu-en-GB.html": '<a href="LI-AD-2.LIMC-en-GB.html">LIMC</a>',
+            root + "/2026-12-24-AIRAC/html/LI-AD-2.LIMC-en-GB.html":
+                '<table><tr><td>Instrument Approach Chart ILS RWY 35R</td><td><a href="LI_AD_2_LIMC_5-1_en.pdf">PDF</a></td></tr></table>'})
+        state = {"signed_in": False, "opened": 0}
+
+        def fetch(function, url, timeout):
+            page = site.get(url)
+            public = url in (source["index_url"], "https://onlineservices.enav.it/robots.txt")
+            body = page.content if state["signed_in"] or public else b'<input type="password">'
+            return {"url": url, "status": page.status_code, "type": "text/html", "check": "", "body": base64.b64encode(body).decode()}
+
+        def opened(url, icao=None):
+            state["opened"] += 1
+        browser = {**server.browser_state, "context": object()}
+        with patch.object(server, "_call_browser", fetch), patch.object(server, "browser_open", opened), \
+                patch.object(server, "browser_state", browser), patch.object(server.time, "sleep"), \
+                patch.object(ls, "date", wraps=date) as clock, patch.object(server, "ollama_status", dict):
+            clock.today.return_value = date(2027, 1, 2)
+            scan = server.scan_airport(server.AirportRequest(icao="LIMC"))
+            self.assertEqual((scan["status"], scan["publisher"], state["opened"]), ("auth_required", "ENAV AIP Italia", 1))
+            self.assertEqual(server.status()["link_login"], "signed_out")
+            state["signed_in"] = True
+            self.assertEqual(server.status()["link_login"], "signed_in")
+            scan = server.scan_airport(server.AirportRequest(icao="LIMC"))
+        self.assertEqual([(c["category"], c["chart_id"]) for c in scan["charts"]], [("IAC", "LI_AD_2_LIMC_5-1_en")])
+        self.assertEqual(scan["publisher_effective_date"], "2026-12-24")
 
     def test_every_public_adapter_loads(self):
         for adapter in self.server.PUBLIC_ADAPTERS:

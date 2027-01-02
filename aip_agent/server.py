@@ -654,26 +654,44 @@ def _fetch_in_page_on_owner_thread(url, timeout):
     return fetch_in_page(browser_state.get("context"), url, timeout)
 
 
-def link_browser_session():
+def link_browser_session(sign_in=False):
     from .browser_session import BrowserSession
-    return BrowserSession(lambda url, timeout: _call_browser(_fetch_in_page_on_owner_thread, url, timeout))
+    return BrowserSession(lambda url, timeout: _call_browser(_fetch_in_page_on_owner_thread, url, timeout), sign_in)
 
 
-def link_reader(hosts):
+def link_reader(hosts, sign_in=False):
     from .browser_session import PAUSE
     from .link_source import Reader
-    return Reader(hosts, link_browser_session(), pause=PAUSE)
+    return Reader(hosts, link_browser_session(sign_in), pause=PAUSE)
+
+
+def discover_in_browser(icao, source, discover):
+    browser_state.update(active_source="link", sign_in_url=None)
+    return read_through_browser(source["index_url"],
+                                lambda: discover(icao, source, link_reader(source["hosts"], source.get("sign_in", False))))
+
+
+def link_login_status():
+    """Ask again for the page that needed a sign-in; it opens once the user has signed in."""
+    url = browser_state.get("sign_in_url")
+    if not url:
+        return "unknown"
+    try:
+        signed_in = link_browser_session(sign_in=True).get(url, timeout=15).ok
+    except Exception:
+        return "signed_out"
+    return "signed_in" if signed_in else "signed_out"
 
 
 def read_through_browser(url, work):
     """Do the work in the dedicated browser. Open the site once if needed; the user passes any check."""
-    from .link_source import BotCheckError
+    from .link_source import UserActionRequired
     try:
         return work()
-    except BotCheckError:
+    except UserActionRequired:
         browser_state["active_source"] = "link"
         browser_open(url)
-        # An earlier check may still be valid in the saved browser profile.
+        # An earlier check or sign-in may still be valid in the saved browser profile.
         time.sleep(2)
         return work()
 
@@ -796,16 +814,19 @@ def home():
 def status():
     ead_login = "unknown"
     croatia_login = "unknown"
+    link_login = "unknown"
     if browser_state.get("context") is not None:
         try:
             if browser_state.get("active_source") == "croatia":
                 croatia_login = _call_browser(_croatia_login_status_on_owner_thread)
+            elif browser_state.get("active_source") == "link":
+                link_login = link_login_status()
             else:
                 ead_login = _call_browser(_ead_login_status_on_owner_thread)
         except Exception:
             pass
     return {"ollama": ollama_status(), "browser_open": browser_state["context"] is not None,
-            "ead_login": ead_login, "croatia_login": croatia_login,
+            "ead_login": ead_login, "croatia_login": croatia_login, "link_login": link_login,
             "model_loading": SETTINGS["ollama_keep_alive"], "chart_root": str(CHARTS)}
 
 @app.post("/api/chat")
@@ -1027,15 +1048,21 @@ def scan_airport(req: AirportRequest):
         discover, publisher = adapter
         try:
             if source.get("access") == "browser":
-                from .link_source import BotCheckError
+                from .link_source import BotCheckError, SignInRequired
                 try:
-                    result = read_through_browser(source["index_url"], lambda: discover(icao, source, link_reader(source["hosts"])))
+                    result = discover_in_browser(icao, source, discover)
+                except SignInRequired as e:
+                    browser_state["sign_in_url"] = e.url
+                    return {"status": "auth_required", "provider": "link", "publisher": publisher, "icao": icao}
                 except BotCheckError:
                     return {**check_required(source["index_url"], again=True), "icao": icao}
             else:
                 result = discover(icao, source)
             result["charts"] = order_chart_records(result.get("charts", []))
             log("airport_scan", f"{icao} via {publisher}: discovered {result['discovered']} charts; direct links {result['downloadable']}", "success")
+            if not result["charts"] and result.get("pages_read"):
+                # Shows how far the scan got when a publisher's layout is not understood.
+                log("airport_scan_pages", f"{icao}: read {result['pages_read']}; errors {result['page_errors']}", "warning")
             return result
         except Exception as e:
             log("airport_scan_error", f"{icao}: {e}", "error")
@@ -1158,12 +1185,12 @@ def download_airport(req: AirportRequest):
         raise HTTPException(400, "Configured source has no supported chart downloader.")
     try:
         discover, _ = adapter
-        from .link_source import BotCheckError
+        from .link_source import UserActionRequired
         in_browser = source.get("access") == "browser"
         if in_browser:
             try:
-                catalog = read_through_browser(source["index_url"], lambda: discover(icao, source, link_reader(source["hosts"])))
-            except BotCheckError as e:
+                catalog = discover_in_browser(icao, source, discover)
+            except UserActionRequired as e:
                 raise HTTPException(409, f"{e} Then scan {icao} again.")
         else:
             catalog = discover(icao, source)
@@ -1175,7 +1202,7 @@ def download_airport(req: AirportRequest):
         destination = CHARTS / icao
         destination.mkdir(parents=True, exist_ok=True)
         saved, updated, skipped, errors = [], [], [], []
-        session = link_browser_session() if in_browser else requests.Session()
+        session = link_browser_session(source.get("sign_in", False)) if in_browser else requests.Session()
         for chart in direct:
             if in_browser:
                 time.sleep(1)
@@ -1200,7 +1227,7 @@ def download_airport(req: AirportRequest):
                 part.replace(target)
                 record_official_pdf(target, icao, chart, chart["url"])
                 (updated if was_existing else saved).append(name)
-            except BotCheckError as e:
+            except UserActionRequired as e:
                 # Ask the user again rather than knocking on every remaining chart.
                 errors.append({"chart": name, "error": f"{e} The remaining charts were not requested."})
                 break
