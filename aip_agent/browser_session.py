@@ -25,12 +25,29 @@ FETCH = """async ([url, timeout]) => {
 }"""
 
 
+def open_tabs(context):
+    """List (page, address) as the browser reports them now.
+
+    Playwright updates page.url only while it handles browser events. Between scans nothing does, so
+    after the user signs in page.url still holds the sign-in address. Asking each page refreshes it.
+    """
+    tabs = []
+    for _ in range(2):  # the first pass also reveals tabs the user opened meanwhile
+        tabs = []
+        for page in list(context.pages if context else []):
+            try:
+                tabs.append((page, page.evaluate("location.href")))
+            except Exception:
+                continue  # closed, or between two pages; the next check will see it
+    return tabs
+
+
 def fetch_in_page(context, url: str, timeout: float):
     """Run on the browser's own thread. Return None when no open tab shows the publisher's site."""
     host = urlsplit(url).netloc
     error = None
-    for page in reversed(context.pages if context else []):
-        if page.is_closed() or urlsplit(page.url).netloc != host:
+    for page, address in reversed(open_tabs(context)):
+        if urlsplit(address).netloc != host:
             continue
         try:
             return page.evaluate(FETCH, [url, int(timeout * 1000)])
@@ -46,6 +63,23 @@ def needs_sign_in(response) -> bool:
         return True
     return ("html" in response.headers["content-type"]
             and bool(re.search(rb"<input[^>]+type\s*=\s*[\"']?password", response.content, re.I)))
+
+
+def reopen_after_sign_in(context, url: str) -> bool:
+    """Open the publisher's page in a new tab when sign-in ended on another page of the same publisher."""
+    site = ".".join(urlsplit(url).hostname.split(".")[-2:])
+    for page, address in open_tabs(context):
+        host = urlsplit(address).hostname or ""
+        if host != site and not host.endswith("." + site):
+            continue
+        try:
+            waiting = page.locator("input[type=password]").count() or re.match(r"(?:auth|login|sso|idp|iam)\b", host)
+        except Exception:
+            continue
+        if not waiting:
+            context.new_page().goto(url, wait_until="domcontentloaded", timeout=30000)
+            return True
+    return False
 
 
 class BrowserSession:

@@ -39,6 +39,7 @@ CODE_LABEL = re.compile(r"^\W*([A-Z]{4})\s*(?:[-–—/:]|$)|\(([A-Z]{4})\)")
 NOT_CODES = {"LIST", "DATA", "PAGE", "MAIN", "MENU", "TEXT", "INFO", "HOME", "FILE", "MAPS", "FROM", "HELP", "LINK"}
 # "2026-12-24-AIRAC/" and "A_07-2026_2026_08_06/"
 ISSUE = re.compile(r"(?<!\d)(20\d\d([-_])\d\d\2\d\d)(?=[-_](?:NON-?)?AIRAC|/)", re.I)
+MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
 SIGN_OUT = re.compile(r"\b(?:log|sign)[\s_-]?(?:out|off)\b|\besci\b|\bdisconnetti\b|d[eé]connexion", re.I)
 STALE = re.compile(r"\b(?:next|future|upcoming|previous|archives?|expired|superseded|prochaine?|pr[eé]c[eé]dente?)\b", re.I)
 OFF_TOPIC = re.compile(r"\b(?:NOTAM|SUP(?:PLEMENTS?)?|AIC|GEN|ENR|AMDT|contact|news|login|logout)\b|/(?:sup|amdt|e?aic|gen|enr)/", re.I)
@@ -182,6 +183,17 @@ def _issue_date(url: str):
         except ValueError:
             continue
     return None
+
+
+def _link_issue(url: str, label: str):
+    """Date an issue link by its label, such as "24 DEC 2026", or else by its folder name."""
+    match = re.fullmatch(r"\W*(\d{1,2})[ -]([A-Z]{3})[A-Z]*[ -](20\d\d)\W*", label.strip(), re.I)
+    if match and match[2].upper() in MONTHS and not _is_pdf(url):
+        try:
+            return date(int(match[3]), MONTHS.index(match[2].upper()) + 1, int(match[1]))
+        except ValueError:
+            pass
+    return _issue_date(url)
 
 
 class _PageParser(HTMLParser):
@@ -442,10 +454,10 @@ def crawl(reader: Reader, start: str, icao=None, learn_hosts=False, limit=MAX_PA
 
         links = [(target, link) for link in page["links"] if (target := _absolute(page["url"], link["href"]))]
         # A landing page may list past, current and future issues side by side.
-        issues = {d for target, _ in links if (d := _issue_date(target)) and d <= today}
+        issues = {d for target, link in links if (d := _link_issue(target, link["label"])) and d <= today}
         current = max(issues, default=None)
         for target, link in links:
-            issue = _issue_date(target)
+            issue = _link_issue(target, link["label"])
             if issue and issue != current:
                 continue
             label = " ".join(x for x in (link["label"], link["row"]) if x)
@@ -472,7 +484,11 @@ def crawl(reader: Reader, start: str, icao=None, learn_hosts=False, limit=MAX_PA
             # A chart inside an aerodrome's own document needs no further reading.
             if icao and _is_pdf(target) and not _is_aerodrome_document(target, icao):
                 continue
-            push(target, _score(target, label, icao))
+            score = _score(target, label, icao)
+            if issue and issue != _issue_date(url) and not _is_pdf(target) and not codes:
+                # The row beside an issue lists its supplements and circulars; the link is still the AIP.
+                score = max(score, 90)
+            push(target, score)
         for frame in page["frames"]:
             target = _absolute(page["url"], frame)
             if target and urlsplit(target).hostname in reader.hosts and not _is_pdf(target):

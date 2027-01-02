@@ -221,7 +221,12 @@ class ServerSourceTests(unittest.TestCase):
         self.assertEqual((source["name"], server.source_for("LIRF")["name"]), ("ENAV AIP Italia",) * 2)
         root = source["index_url"].rsplit("/", 1)[0]
         site = Session({
-            source["index_url"]: '<a href="2026-12-24-AIRAC/html/index-en-GB.html">Current</a>',
+            source["index_url"]: "".join(
+                f'<h2>{heading}</h2><table><tr><td><a href="{folder}/html/index-en-GB.html">{day}</a></td><td>12 NOV 2026</td>'
+                '<td>AIRAC AMENDMENT 13/2026 - SUP 65/2026 - AIC A 09/2026</td></tr></table>'
+                for heading, folder, day in (("Currently Effective Issue", "2026-12-24-AIRAC", "24 DEC 2026"),
+                                             ("Next Issues", "2027-01-21-AIRAC", "21 JAN 2027"),
+                                             ("Expired Issues (Archives)", "2026-11-26-AIRAC", "26 NOV 2026"))),
             root + "/2026-12-24-AIRAC/html/index-en-GB.html": '<frame src="LI-menu-en-GB.html">',
             root + "/2026-12-24-AIRAC/html/LI-menu-en-GB.html": '<a href="LI-AD-2.LIMC-en-GB.html">LIMC</a>',
             root + "/2026-12-24-AIRAC/html/LI-AD-2.LIMC-en-GB.html":
@@ -249,6 +254,28 @@ class ServerSourceTests(unittest.TestCase):
             scan = server.scan_airport(server.AirportRequest(icao="LIMC"))
         self.assertEqual([(c["category"], c["chart_id"]) for c in scan["charts"]], [("IAC", "LI_AD_2_LIMC_5-1_en")])
         self.assertEqual(scan["publisher_effective_date"], "2026-12-24")
+        self.assertFalse([u for u in site.asked if "2027-01-21" in u or "2026-11-26" in u])
+
+    def test_sign_in_is_checked_on_the_aip_and_not_on_robots_txt(self):
+        server, asked = self.server, []
+
+        def fetch(function, url, timeout):
+            asked.append(url)
+            if not state["signed_in"]:
+                return None
+            return {"url": url, "status": 404 if url.endswith("robots.txt") else 200, "type": "text/html", "check": "", "body": ""}
+        state = {"signed_in": False}
+        with patch.object(server, "_call_browser", fetch), patch.object(server, "browser_open", lambda *a: None), \
+                patch.object(server, "browser_state", {**server.browser_state, "context": object()}), \
+                patch.object(server.time, "sleep"), patch.object(server, "ollama_status", dict):
+            self.assertEqual(server.scan_airport(server.AirportRequest(icao="LIMC"))["status"], "auth_required")
+            self.assertEqual(server.browser_state["sign_in_url"], server.source_for("LIMC")["index_url"])
+            state["signed_in"] = True
+            self.assertEqual(server.status()["link_login"], "signed_in")
+
+    def test_issue_link_is_dated_by_its_label(self):
+        self.assertEqual(ls._link_issue("https://a.example.org/current/index.html", "24 DEC 2026"), date(2026, 12, 24))
+        self.assertIsNone(ls._link_issue("https://a.example.org/chart.pdf", "24 DEC 2026"))
 
     def test_every_public_adapter_loads(self):
         for adapter in self.server.PUBLIC_ADAPTERS:

@@ -666,9 +666,14 @@ def link_reader(hosts, sign_in=False):
 
 
 def discover_in_browser(icao, source, discover):
-    browser_state.update(active_source="link", sign_in_url=None)
+    browser_state.update(active_source="link", sign_in_url=None, sign_in_reopened=False)
     return read_through_browser(source["index_url"],
                                 lambda: discover(icao, source, link_reader(source["hosts"], source.get("sign_in", False))))
+
+
+def _reopen_after_sign_in_on_owner_thread(url):
+    from .browser_session import reopen_after_sign_in
+    return reopen_after_sign_in(browser_state.get("context"), url)
 
 
 def link_login_status():
@@ -679,6 +684,12 @@ def link_login_status():
     try:
         signed_in = link_browser_session(sign_in=True).get(url, timeout=15).ok
     except Exception:
+        if not browser_state.get("sign_in_reopened"):
+            try:
+                # Once only, so that an unfinished sign-in does not keep opening tabs.
+                browser_state["sign_in_reopened"] = _call_browser(_reopen_after_sign_in_on_owner_thread, url)
+            except Exception:
+                browser_state["sign_in_reopened"] = True
         return "signed_out"
     return "signed_in" if signed_in else "signed_out"
 
@@ -1052,7 +1063,8 @@ def scan_airport(req: AirportRequest):
                 try:
                     result = discover_in_browser(icao, source, discover)
                 except SignInRequired as e:
-                    browser_state["sign_in_url"] = e.url
+                    # robots.txt says nothing about being signed in, so check the AIP itself instead.
+                    browser_state["sign_in_url"] = source["index_url"] if e.url.endswith("/robots.txt") else e.url
                     return {"status": "auth_required", "provider": "link", "publisher": publisher, "icao": icao}
                 except BotCheckError:
                     return {**check_required(source["index_url"], again=True), "icao": icao}
