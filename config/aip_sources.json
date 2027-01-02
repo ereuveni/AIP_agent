@@ -3,9 +3,7 @@
     {
       "name": "EUROCONTROL EAD Basic — European AIP Charts",
       "country": "Europe",
-      "airports": [
-        "LIMC"
-      ],
+      "airports": [],
       "airport_prefixes": [
         "BI",
         "BK",
@@ -65,6 +63,20 @@
       "adapter": "croatia_eaip_browser",
       "method": "browser_assisted",
       "notes": "Sign in manually in the dedicated browser with access to the Croatia Control eAIP. Each scan resolves the currently effective issue and reads the requested aerodrome's chart links."
+    },
+    {
+      "name": "ENAV AIP Italia",
+      "country": "Italy",
+      "airports": ["LIMC"],
+      "airport_prefixes": ["LI"],
+      "source_url": "https://onlineservices.enav.it/enavWebPortalStatic/AIP/AIP/default.html",
+      "index_url": "https://onlineservices.enav.it/enavWebPortalStatic/AIP/AIP/default.html",
+      "hosts": ["onlineservices.enav.it"],
+      "adapter": "link_source",
+      "access": "browser",
+      "sign_in": true,
+      "method": "browser_assisted",
+      "notes": "Sign in manually in the dedicated browser with an ENAV Online Services account. Each scan resolves the currently effective issue and reads the requested aerodrome's chart PDFs."
     },
     {
       "name": "NATS UK AIP",

@@ -17,7 +17,8 @@ Implemented:
 - ENAIRE index scanning for ADC, PDC, GMC, SID, STAR, TRAN and IAC charts, with direct PDF downloads and change detection
 - NATS UK AIP scanning for EG airports, resolving the current online edition and downloading charts from AD 2.24
 - DFS AIP IFR scanning for German ED and ET airports, resolving the currently effective issue and downloading the original chart PDFs
-- EUROCONTROL EAD Basic browser search for supported European ICAO prefixes, including LIMC
+- ENAV AIP Italia scanning for LI airports, including LIMC, with your own ENAV sign-in in the dedicated browser
+- EUROCONTROL EAD Basic browser search for supported European ICAO prefixes
 - Download records with airport/category labels and explicit PDF effective date when readable
 - A combined airport PDF with informative chart-title bookmarks; clearly empty pages are omitted from the combined PDF, damaged PDFs are skipped and noted in the activity log, and original chart PDFs remain unchanged
 - A `manifest.json` with chart source, checksum, download time and explicit per-chart effective dates for future update checks
@@ -112,6 +113,17 @@ A chart's category may be named differently by different publishers. Adapter log
 
 **PDF marked invalid:** Some publisher downloads are HTML login/error pages saved with a `.pdf` extension. Check the file manually; do not treat it as a valid chart.
 
+## Adding a source from a link
+
+Paste the address of an official AIP website into the agent chat. The agent reads the publisher's pages, finds the aerodromes, works out the country, and tries one airport. It then shows what it found, with any terms of use it came across. Tick the confirmation and click **Add this source** to start using it for that country's airports.
+
+- You confirm that the publisher's terms allow automatic downloads. The agent never decides that for you.
+- It works on public sites whose documents are named after their `AD 2 <ICAO>` section, as web pages or as PDFs with links.
+- When a site asks for a bot check, the agent opens it in the dedicated browser and waits. Pass the check yourself, then click **Continue**. The agent reads the site and downloads its charts through that browser window, slowly, and stops if the check comes back.
+- It stops, and says so, when a site needs a sign-in, disallows reading in `robots.txt`, or builds its menu with scripts it cannot follow. Those sites need their own adapter or the publisher's permission.
+- Linked PDFs without a recognizable chart title are counted and left out, never guessed.
+- Added sources are saved in `config/aip_sources.local.json`, which Git ignores. Remove one under **Configured AIP sources**.
+
 ## Source adapter limits
 
 The agent does not automate EAD credentials or bypass its login. ENAIRE downloads are limited to direct PDFs exposed by the official index; if its structure changes, scan results report that and open the official source instead of guessing URLs. Check every chart's printed effective date when using the collection.
@@ -121,6 +133,10 @@ The agent does not automate EAD credentials or bypass its login. ENAIRE download
 ED and ET airports use the DFS AIP IFR at https://aip.dfs.de/basicAIP/ instead of EAD Basic. No sign-in is needed. Each scan resolves the currently effective issue, opens the requested aerodrome, and collects its aerodrome, ground movement, parking, SID, STAR, transition and approach charts, including the published route description pages. Those route tables are in the combined PDF without a bookmark; only charts are bookmarked. Obstacle, terrain and vectoring charts, waypoint lists and FMS coding tables are left out. Aerodromes with only visual procedures are not in the AIP IFR.
 
 The DFS terms of use prohibit automated access without prior written approval from DFS. Use this source only if you hold that approval.
+
+### ENAV Italy
+
+LI airports use the ENAV AIP Italia instead of EAD Basic. When ENAV asks for a sign-in, log in yourself in the dedicated agent browser with your ENAV Online Services account. The scan resumes when the sign-in is detected. The agent never sees or stores your password. Keep the browser window open until the downloads finish.
 
 ### Croatia Control
 

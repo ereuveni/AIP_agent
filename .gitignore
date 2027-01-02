@@ -30,3 +30,7 @@
 .env
 .env.*
 !.env.example
+
+# Sources the user added from a link.
+/config/aip_sources.local.json
+/config/aip_sources.local.part
